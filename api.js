@@ -918,6 +918,29 @@ const API = {
         }
       });
     }
+    if (dir.notices && typeof dir.notices === 'object') {
+      Object.values(dir.notices).forEach(n => {
+        if (!n || !n.id) return;
+        if (n._deleted) { db.notices = db.notices.filter(x => x.id !== n.id); return; }
+        const ex = db.notices.find(x => x.id === n.id);
+        if (ex) Object.assign(ex, n); else db.notices.unshift(n);
+      });
+    }
+    if (dir.schedules && typeof dir.schedules === 'object') {
+      Object.values(dir.schedules).forEach(s => {
+        if (!s || !s.id) return;
+        if (s._deleted) { db.schedules = db.schedules.filter(x => x.id !== s.id); return; }
+        const ex = db.schedules.find(x => x.id === s.id);
+        if (ex) Object.assign(ex, s); else db.schedules.push(s);
+      });
+    }
+    if (dir.leaves && typeof dir.leaves === 'object') {
+      Object.values(dir.leaves).forEach(l => {
+        if (!l || !l.id) return;
+        const ex = db.leaves.find(x => x.id === l.id);
+        if (ex) Object.assign(ex, l); else db.leaves.unshift(l);
+      });
+    }
   },
 
   async pushCloudDirectory(mutator) {
@@ -1369,25 +1392,26 @@ const API = {
     try {
       const incoming = (await API.call('listLeaves', {})).leaves || [];
       const sysEntry = incoming.find(l => l && (l.id === 'lv-sys-directory' || l.type === 'SYS_DIR'));
+      const normalLeaves = incoming.filter(l => l && l.id !== 'lv-sys-directory' && l.type !== 'SYS_DIR');
+      API.mergeCollection('leaves', normalLeaves, 'id');
+      const db = DB.load();
       if (sysEntry && sysEntry.reason) {
         try {
           const parsed = JSON.parse(sysEntry.reason);
           if (parsed && typeof parsed === 'object') {
-            const db = DB.load();
             const cur = db.settings.cloudDir || { users: {}, deletedIds: [], reports: {} };
             db.settings.cloudDir = {
               users: { ...(cur.users || {}), ...(parsed.users || {}) },
               deletedIds: Array.from(new Set([...(cur.deletedIds || []), ...(parsed.deletedIds || [])])),
-              reports: { ...(cur.reports || {}), ...(parsed.reports || {}) }
+              reports: { ...(cur.reports || {}), ...(parsed.reports || {}) },
+              notices: { ...(cur.notices || {}), ...(parsed.notices || {}) },
+              schedules: { ...(cur.schedules || {}), ...(parsed.schedules || {}) },
+              leaves: { ...(cur.leaves || {}), ...(parsed.leaves || {}) }
             };
             API.applyCloudDirectory(db);
-            DB.save();
           }
         } catch (e) {}
       }
-      const normalLeaves = incoming.filter(l => l && l.id !== 'lv-sys-directory' && l.type !== 'SYS_DIR');
-      API.mergeCollection('leaves', normalLeaves, 'id');
-      const db = DB.load();
       db.leaves = db.leaves.filter(l => l && l.id !== 'lv-sys-directory' && l.type !== 'SYS_DIR');
       DB.save();
     } catch (e) {}
@@ -1446,6 +1470,30 @@ const API = {
       await API.call(action, payload);
       return localResult ? localResult() : { ok: true };
     } catch (e) {
+      if (/not allowed/i.test(e?.message || '')) {
+        await API.pushCloudDirectory(dir => {
+          if (action === 'saveNotice' && payload?.notice?.id) {
+            dir.notices = dir.notices || {};
+            dir.notices[payload.notice.id] = payload.notice;
+          } else if (action === 'deleteNotice' && payload?.id) {
+            dir.notices = dir.notices || {};
+            dir.notices[payload.id] = { id: payload.id, _deleted: true };
+          } else if (action === 'saveSlot' && payload?.slot?.id) {
+            dir.schedules = dir.schedules || {};
+            dir.schedules[payload.slot.id] = payload.slot;
+          } else if (action === 'deleteSlot' && payload?.id) {
+            dir.schedules = dir.schedules || {};
+            dir.schedules[payload.id] = { id: payload.id, _deleted: true };
+          } else if (action === 'setLeaveStatus' && payload?.id) {
+            const lv = DB.load().leaves.find(x => x.id === payload.id);
+            if (lv) {
+              dir.leaves = dir.leaves || {};
+              dir.leaves[lv.id] = U.clone(lv);
+            }
+          }
+        });
+        return localResult ? localResult() : { ok: true };
+      }
       API.queue(action, payload);
       U.toast('Saved here — will send to Google when you are back online', 'warn');
       return localResult ? localResult() : { ok: true };

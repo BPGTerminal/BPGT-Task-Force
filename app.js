@@ -216,8 +216,15 @@ const shortDate = iso => {
 const initials = n => (n || 'TF').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 
 function registerSW() {
+  if ('caches' in window) {
+    caches.keys().then(keys => {
+      keys.filter(k => k !== 'bpgt-v1.2.3').forEach(k => caches.delete(k));
+    }).catch(() => {});
+  }
   if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
-  navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW not registered', e.message));
+  navigator.serviceWorker.register('sw.js?v=1.2.3').then(reg => {
+    try { reg.update(); } catch (e) {}
+  }).catch(e => console.warn('SW not registered', e.message));
 }
 
 /* ================================================================ router = */
@@ -231,11 +238,11 @@ function go(view, params = {}) {
   if (location.hash !== '#/' + view) history.replaceState(null, '', '#/' + view);
   render();
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  if (API.isCloud() && ['dashboard', 'monitoring', 'reports', 'monthly'].includes(view)) {
-    API.pull().then(() => {
+  if (API.isCloud() && ['dashboard', 'monitoring', 'reports', 'monthly', 'users'].includes(view)) {
+    (view === 'users' ? API.refreshLeaves().then(() => API.refreshUsers()) : API.pull()).then(() => {
       updateSyncPill();
       const activeTag = document.activeElement?.tagName;
-      if (['dashboard', 'monitoring', 'reports', 'monthly'].includes(App.view) &&
+      if (['dashboard', 'monitoring', 'reports', 'monthly', 'users'].includes(App.view) &&
           !document.getElementById('modal-root')?.innerHTML &&
           !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
         render();

@@ -5,7 +5,7 @@
    Google Sheets by the app when a connection returns.
    ========================================================================= */
 
-const VERSION = 'bpgt-v1.2.2';
+const VERSION = 'bpgt-v1.2.3';
 const SHELL = [
   './',
   'index.html',
@@ -53,22 +53,27 @@ self.addEventListener('fetch', e => {
   // Never cache Apps Script API traffic
   if (url.hostname.endsWith('script.google.com') || url.searchParams.has('callback')) return;
 
-  // Navigations: network first, fall back to the cached shell (offline)
-  if (req.mode === 'navigate') {
+  // Navigations & core code (.js, .css, .html, .webmanifest): network first, fall back to cache when offline
+  if (req.mode === 'navigate' || /\.(js|css|html|webmanifest)$/i.test(url.pathname)) {
     e.respondWith((async () => {
       try {
         const fresh = await fetch(req);
-        const cache = await caches.open(VERSION);
-        cache.put('index.html', fresh.clone());
+        if (fresh.ok && url.origin === location.origin) {
+          const cache = await caches.open(VERSION);
+          cache.put(req.mode === 'navigate' ? 'index.html' : req, fresh.clone());
+        }
         return fresh;
       } catch (err) {
-        return (await caches.match('index.html')) || (await caches.match('./')) || Response.error();
+        if (req.mode === 'navigate') {
+          return (await caches.match('index.html')) || (await caches.match('./')) || Response.error();
+        }
+        return (await caches.match(req)) || (await caches.match(req, { ignoreSearch: true })) || Response.error();
       }
     })());
     return;
   }
 
-  // Static assets: cache first, then network
+  // Static images/icons: cache first, then network
   e.respondWith((async () => {
     const hit = await caches.match(req);
     if (hit) return hit;
