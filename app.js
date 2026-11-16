@@ -196,6 +196,9 @@ function enterApp(u) {
   document.getElementById('avatar-btn').textContent = initials(u.name);
   document.getElementById('avatar-btn').style.background = u.team === 'Zulu' ? '#c9b8ff' : (u.team === 'Alpha' ? '#f4b23e' : '#ffd8a8');
 
+  if (BP.NAV && Array.isArray(BP.NAV.supervisor) && !BP.NAV.supervisor.includes('users')) {
+    BP.NAV.supervisor.push('users');
+  }
   const allowed = BP.NAV[u.role] || ['dashboard'];
   if (!allowed.includes(App.view)) App.view = 'dashboard';
   go(App.view);
@@ -220,7 +223,7 @@ function registerSW() {
 /* ================================================================ router = */
 function go(view, params = {}) {
   const allowed = BP.NAV[me()?.role] || ['dashboard'];
-  if (!allowed.includes(view)) view = 'dashboard';
+  if (!allowed.includes(view) && view !== 'encode') view = 'dashboard';
   if (view === 'encode' && !params.editId && App.draft?._editMode) {
     App.draft = null;
   }
@@ -614,7 +617,9 @@ function viewEncode() {
       <b>Editing saved report for ${U.fmtLong(d.date)} (${(d.rows || []).length} entr${(d.rows || []).length === 1 ? 'y' : 'ies'})</b>
       <p>Changes you save here update the entire daily report for ${U.esc(d.memberName)}.</p>
       <div class="btn-row" style="margin-top:8px">
-        <button type="button" class="btn sm ghost" data-action="reset-encode-pad">Back to blank entry pad</button>
+        ${isMember()
+          ? '<button type="button" class="btn sm ghost" data-action="reset-encode-pad">Back to blank entry pad</button>'
+          : '<button type="button" class="btn sm ghost" data-action="cancel-edit">← Cancel &amp; Return</button>'}
       </div>
     </div>
   </div>` : (existing ? `
@@ -630,7 +635,7 @@ function viewEncode() {
     </div>
   </div>` : '')}
 
-  ${locked ? `<div class="banner"><div class="ic">!</div><div><b>This report is already ${U.esc(d._editMode ? d.status : existing?.status)}</b>
+  ${(locked && isMember()) ? `<div class="banner"><div class="ic">!</div><div><b>This report is already ${U.esc(d._editMode ? d.status : existing?.status)}</b>
       <p>Adding or editing entries will send it back to “Submitted”. Ask your Team Leader if a correction is needed.</p></div></div>` : ''}
 
   <div class="card">
@@ -703,8 +708,10 @@ function viewEncode() {
   <div class="card">
     <div class="btn-row" style="justify-content:space-between">
       <div class="btn-row">
-        <button type="button" class="btn ghost" data-action="save-draft">Save draft</button>
-        <button type="button" class="btn ghost" data-action="reset-encode-pad">Clear pad</button>
+        ${(d._editMode && !isMember())
+          ? `<button type="button" class="btn ghost" data-action="cancel-edit">Cancel</button>`
+          : `<button type="button" class="btn ghost" data-action="save-draft">Save draft</button>
+             <button type="button" class="btn ghost" data-action="reset-encode-pad">Clear pad</button>`}
       </div>
       <div class="btn-row">
         ${(d._editMode ? d.status : existing?.status) === 'returned' ? '<span class="badge danger" style="align-self:center">Returned — re-submit after correcting</span>' : ''}
@@ -926,6 +933,7 @@ async function saveDraft(submit) {
         computedTally[k] = 0;
       }
     });
+    const preserveReviewerStatus = !isMember() && ['reviewed', 'approved', 'submitted'].includes(d.status || existing?.status);
     reportToSave = {
       ...(existing ? U.clone(existing) : {}),
       id: reportId,
@@ -937,13 +945,14 @@ async function saveDraft(submit) {
       rows: meaningful,
       tally: computedTally,
       narrative: (d.narrative || '').trim(),
-      status: submit ? 'submitted' : (d.status === 'returned' ? 'returned' : 'draft'),
+      status: preserveReviewerStatus ? (d.status || existing?.status) : (submit ? 'submitted' : (d.status === 'returned' ? 'returned' : 'draft')),
       leaderNote: d.leaderNote || existing?.leaderNote || '',
       supervisorNote: d.supervisorNote || existing?.supervisorNote || '',
       returnNote: submit ? '' : (d.returnNote || existing?.returnNote || '')
     };
   }
 
+  const wasEditMode = Boolean(d._editMode);
   await fileDraftPhotos(reportToSave).catch(() => {});
   const saved = await API.saveReport(reportToSave);
   if (API.isCloud()) {
@@ -958,6 +967,14 @@ async function saveDraft(submit) {
     memberUsername: reportToSave.memberUsername
   };
   App.params = {};
+  if (wasEditMode && !isMember()) {
+    App.draft = null;
+    const dest = App.returnView || 'monitoring';
+    App.returnView = null;
+    U.toast('Report changes saved', 'ok', 2800);
+    go(dest);
+    return;
+  }
   App.draft = newDraft(nextContext);
   const totalEntries = (saved.rows || []).length;
   U.toast(
@@ -1428,6 +1445,19 @@ function openUserModal(u) {
     footer: `<button class="btn ghost" data-action="close-modal">Cancel</button>
              <button class="btn primary" data-action="save-user" data-id="${U.esc(u?.id || '')}">Save</button>`
   });
+  const roleEl = document.getElementById('u-role');
+  const teamEl = document.getElementById('u-team');
+  const posEl = document.getElementById('u-position');
+  if (roleEl && teamEl && posEl) {
+    const defaultPositions = ['Para-traffic Enforcer', 'Task Force Member', 'Team Leader', 'BPGT Supervisor', 'Terminal Administrator', ''];
+    roleEl.addEventListener('change', () => {
+      const r = roleEl.value;
+      if (r !== 'member') teamEl.value = 'BOTH';
+      if (defaultPositions.includes(posEl.value.trim())) {
+        posEl.value = r === 'member' ? 'Para-traffic Enforcer' : (BP.ROLES[r]?.label || 'BPGT Supervisor');
+      }
+    });
+  }
 }
 
 /* ============================================================== settings = */
@@ -1661,6 +1691,14 @@ async function handleAction(action, data, el, ev) {
       render();
       return;
     }
+    case 'cancel-edit': {
+      App.params = {};
+      App.draft = null;
+      const dest = App.returnView || (isMember() ? 'encode' : 'monitoring');
+      App.returnView = null;
+      go(dest);
+      return;
+    }
     case 'reset-encode-pad': {
       const ctx = App.draft ? {
         date: App.draft.date,
@@ -1704,8 +1742,11 @@ async function handleAction(action, data, el, ev) {
     case 'reset-pin': {
       const u = API.userById(data.id);
       if (!confirm(`Reset the PIN of ${u.name} to ${BP.DEFAULT_PIN}?`)) return;
-      try { await API.call('resetPin', { userId: u.id, newPin: BP.DEFAULT_PIN }); U.toast(`PIN reset to ${BP.DEFAULT_PIN}`, 'ok'); }
-      catch (e) { U.toast(e.message, 'err'); }
+      try {
+        await API.resetPin(u.id, BP.DEFAULT_PIN);
+        render();
+        U.toast(`PIN reset to ${BP.DEFAULT_PIN}`, 'ok');
+      } catch (e) { U.toast(e.message, 'err'); }
       return;
     }
     case 'save-user': {
@@ -1722,8 +1763,7 @@ async function handleAction(action, data, el, ev) {
         return U.toast('When changing a username, please also enter a PIN in the PIN field', 'err', 4000);
       }
       try {
-        await API.call('saveUser', { user: { id: data.id || '', name, username, role, team, position, active: true }, pin: pin || undefined });
-        await API.refreshUsers().catch(() => {});
+        await API.saveUser({ id: data.id || '', name, username, role, team, position, active: true }, pin || undefined);
         closeModal(); render(); U.toast('Account saved', 'ok');
       } catch (e) { U.toast(e.message, 'err'); }
       return;
@@ -1777,6 +1817,7 @@ async function handleAction(action, data, el, ev) {
     case 'edit-report': {
       const found = API.localReports().find(r => r.id === data.id);
       if (!found) return U.toast('Report not found', 'err');
+      App.returnView = (App.view && App.view !== 'encode') ? App.view : (isMember() ? 'encode' : 'monitoring');
       App.draft = U.clone(found);
       App.draft._editMode = true;
       if (!Array.isArray(App.draft.rows) || !App.draft.rows.length) App.draft.rows = [blankRow()];
@@ -1964,11 +2005,12 @@ async function openReport(id) {
   } catch (e) {}
   const role = me().role;
   const owner = me().id === r.memberId;
-  const canVerify = ['leader', 'supervisor', 'admin'].includes(role) && r.status === 'submitted';
+  const isReviewer = ['leader', 'supervisor', 'admin'].includes(role);
+  const canVerify = isReviewer && r.status === 'submitted';
   const canApprove = ['supervisor', 'admin'].includes(role) && r.status === 'reviewed';
-  const canReturn = ['leader', 'supervisor', 'admin'].includes(role) && !['returned', 'draft'].includes(r.status);
-  const canEdit = owner && ['draft', 'returned', 'submitted', 'reviewed'].includes(r.status) ||
-                  (role === 'admin' && r.status !== 'approved');
+  const canReturn = isReviewer && !['returned', 'draft'].includes(r.status);
+  const canEdit = (owner && ['draft', 'returned', 'submitted', 'reviewed'].includes(r.status)) || isReviewer;
+  const canDelete = isReviewer;
 
   openModal({
     title: `${r.memberName} — ${U.fmtLong(r.date)}`,
@@ -1976,7 +2018,7 @@ async function openReport(id) {
     footer: `
       <button class="btn ghost sm" data-action="print-daily" data-id="${U.esc(r.id)}">${icon('print')} Print / PDF</button>
       ${canEdit ? `<button class="btn ghost sm" data-action="edit-report" data-id="${U.esc(r.id)}">Edit</button>` : ''}
-      ${isAdmin() ? `<button class="btn danger sm" data-action="delete-report" data-id="${U.esc(r.id)}">Delete</button>` : ''}
+      ${canDelete ? `<button class="btn danger sm" data-action="delete-report" data-id="${U.esc(r.id)}">Delete</button>` : ''}
       ${canReturn ? `<button class="btn ghost sm" data-action="return" data-id="${U.esc(r.id)}">Return</button>` : ''}
       ${canVerify ? `<button class="btn primary sm" data-action="verify" data-id="${U.esc(r.id)}">${icon('check')} Verify</button>` : ''}
       ${canApprove ? `<button class="btn primary sm" data-action="approve" data-id="${U.esc(r.id)}">${icon('check')} Approve</button>` : ''}
@@ -2051,7 +2093,7 @@ function changePinModal() {
     if (n1 !== n2) return U.toast('The new PINs do not match', 'err');
     if (!/^\d{4,8}$/.test(n1)) return U.toast('PIN must be 4–8 digits', 'err');
     try {
-      await API.call('changePin', { userId: me().id, oldPin, newPin: n1 });
+      await API.changePin(me().id, oldPin, n1);
       closeModal(); U.toast('PIN updated', 'ok');
     } catch (e) { U.toast(e.message, 'err'); }
   });

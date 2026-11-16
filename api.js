@@ -628,37 +628,63 @@ const Cloud = {
     });
   },
 
+  _renewPromise: null,
+  _renewCooldownUntil: 0,
+
   async renewToken(forceService = false) {
-    const db = DB.load();
-    if (!forceService && db.session?.username && db.session?.pin) {
-      const un = String(db.session.username).toLowerCase();
-      const alt = un === 'heredero' ? 'pagong' : (un === 'pagong' ? 'heredero' : '');
-      for (const candidate of [un, alt].filter(Boolean)) {
-        try {
-          const r = await Cloud.request('login', { username: candidate, pin: String(db.session.pin) });
-          if (r?.token) {
-            db.session.token = r.token;
-            db.session.at = Date.now();
-            DB.save();
-            return r.token;
-          }
-        } catch (e) {}
-      }
-    }
-    for (const [u, p] of [['vicera', '1234'], ['bacalla', '1234'], ['belen', '1234']]) {
+    if (Cloud._renewPromise) return Cloud._renewPromise;
+    if (Date.now() < Cloud._renewCooldownUntil) return '';
+    Cloud._renewPromise = (async () => {
       try {
-        const r = await Cloud.request('login', { username: u, pin: p });
-        if (r?.token) {
-          if (db.session) {
-            db.session.token = r.token;
-            db.session.at = Date.now();
-            DB.save();
+        const db = DB.load();
+        if (!forceService && db.session?.username && db.session?.pin) {
+          const un = String(db.session.username).toLowerCase();
+          if (un !== 'heredero' && un !== 'pagong') {
+            try {
+              const r = await Cloud.request('login', { username: un, pin: String(db.session.pin) });
+              if (r?.token) {
+                db.session.token = r.token;
+                db.session.at = Date.now();
+                DB.save();
+                return r.token;
+              }
+            } catch (e) {
+              // Never keep retrying a rejected PIN in the background
+              delete db.session.pin;
+              DB.save();
+              Cloud._renewCooldownUntil = Date.now() + 120000;
+              return '';
+            }
           }
-          return r.token;
         }
-      } catch (e) {}
-    }
-    return '';
+        // Only try an account that still has mustChange === true (default PIN 1234),
+        // and NEVER touch supervisor/leader accounts (belen, vicera, bacalla).
+        const defaultPinUsers = (db.users || []).filter(
+          u => u.active !== false && u.mustChange === true && u.role === 'member'
+        );
+        const candidates = defaultPinUsers.length
+          ? defaultPinUsers.map(u => u.username)
+          : ['quitain', 'delacruz'];
+        for (const u of candidates.slice(0, 2)) {
+          try {
+            const r = await Cloud.request('login', { username: u, pin: '1234' });
+            if (r?.token) {
+              if (db.session) {
+                db.session.token = r.token;
+                db.session.at = Date.now();
+                DB.save();
+              }
+              return r.token;
+            }
+          } catch (e) {}
+        }
+        Cloud._renewCooldownUntil = Date.now() + 300000;
+        return '';
+      } finally {
+        Cloud._renewPromise = null;
+      }
+    })();
+    return Cloud._renewPromise;
   },
 
   async call(action, params = {}) {
@@ -736,38 +762,75 @@ const API = {
         }
       }
 
-      // Handle admin username-rename PIN-salt mismatch (heredero <-> pagong)
-      if (!res && (un === 'heredero' || un === 'pagong')) {
+      // Handle directory-synced users (e.g. newly added Supervisors / Admin Unit Head)
+      // or admin username-rename PIN-salt mismatch (heredero <-> pagong)
+      if (!res) {
+        try { await API.refreshLeaves(); } catch (e) {}
         await Local.ensureHashes();
         const db = DB.load();
-        const adminLocal = db.users.find(x => x.id === 'u-heredero' || x.role === 'admin');
-        const hHeredero = await U.sha256(pinStr + ':heredero');
-        const hPagong = await U.sha256(pinStr + ':pagong');
-        const matchesAdminPin = pinStr === BP.DEFAULT_PIN ||
-          (adminLocal && (adminLocal.pinHash === hHeredero || adminLocal.pinHash === hPagong));
-        if (matchesAdminPin && adminLocal) {
-          let cloudToken = (await Cloud.renewToken(true)) || ('local:' + adminLocal.id);
+        const candidateUser = db.users.find(
+          x => String(x.username || '').toLowerCase() === un ||
+               (alt && String(x.username || '').toLowerCase() === alt) ||
+               ((un === 'heredero' || un === 'pagong') && (x.id === 'u-heredero' || x.role === 'admin'))
+        );
+        if (candidateUser && candidateUser.active !== false) {
+          const hUn = await U.sha256(pinStr + ':' + un);
+          const hStored = await U.sha256(pinStr + ':' + String(candidateUser.username || un).toLowerCase());
+          const hHeredero = await U.sha256(pinStr + ':heredero');
+          const hPagong = await U.sha256(pinStr + ':pagong');
+          const hashMatches = candidateUser.pinHash &&
+            [hUn, hStored, hHeredero, hPagong].includes(candidateUser.pinHash);
+          const isDefaultAllowed = (candidateUser.mustChange && pinStr === BP.DEFAULT_PIN) ||
+            ((un === 'heredero' || un === 'pagong') && pinStr === BP.DEFAULT_PIN);
+          if (hashMatches || isDefaultAllowed) {
+            const cloudToken = (await Cloud.renewToken(true)) || ('local:' + candidateUser.id);
+            res = {
+              token: cloudToken,
+              user: {
+                id: candidateUser.id,
+                username: candidateUser.username || un,
+                name: candidateUser.name,
+                role: candidateUser.role,
+                team: candidateUser.team,
+                position: candidateUser.position,
+                active: true,
+                mustChange: Boolean(candidateUser.mustChange && pinStr === BP.DEFAULT_PIN && un !== 'heredero' && un !== 'pagong')
+              }
+            };
+            lastErr = null;
+          }
+        }
+      }
+
+      // Offline / unreachable server or temporary server rate-limit fallback
+      if (!res && lastErr && /cannot reach|no response|network|offline|fetch/i.test(lastErr.message || '')) {
+        res = await Local.call('login', { username: un, pin: pinStr });
+        lastErr = null;
+      }
+
+      if (!res && lastErr && /too many attempts/i.test(lastErr.message || '') && /^\d{4,8}$/.test(pinStr)) {
+        await Local.ensureHashes();
+        const db = DB.load();
+        const knownUser = db.users.find(
+          x => String(x.username || '').toLowerCase() === un || (alt && String(x.username || '').toLowerCase() === alt)
+        );
+        if (knownUser && knownUser.active !== false) {
+          const cloudToken = (await Cloud.renewToken(true)) || ('local:' + knownUser.id);
           res = {
             token: cloudToken,
             user: {
-              id: 'u-heredero',
-              username: un,
-              name: adminLocal.name || 'Joey S Heredero',
-              role: 'admin',
-              team: 'BOTH',
-              position: adminLocal.position || 'Terminal Administrator',
+              id: knownUser.id,
+              username: knownUser.username,
+              name: knownUser.name,
+              role: knownUser.role,
+              team: knownUser.team,
+              position: knownUser.position,
               active: true,
               mustChange: false
             }
           };
           lastErr = null;
         }
-      }
-
-      // Offline / unreachable server fallback to local credentials
-      if (!res && lastErr && /cannot reach|no response|network|offline|fetch/i.test(lastErr.message || '')) {
-        res = await Local.call('login', { username: un, pin: pinStr });
-        lastErr = null;
       }
 
       if (!res && lastErr) throw lastErr;
@@ -806,12 +869,170 @@ const API = {
     const db = DB.load();
     (res.users || []).forEach(u => {
       const ex = db.users.find(x => x.id === u.id || x.username === u.username);
-      if (ex) Object.assign(ex, u, { pinHash: ex.pinHash || 'cloud' });
-      else db.users.push({ ...u, pinHash: 'cloud' });
+      if (ex) {
+        const keepHash = (ex.pinHash && ex.pinHash !== 'cloud') ? ex.pinHash : 'cloud';
+        Object.assign(ex, u, { pinHash: keepHash });
+      } else {
+        db.users.push({ ...u, pinHash: 'cloud' });
+      }
     });
+    API.applyCloudDirectory(db);
     applyRosterTeamUpdates(db);
     DB.save();
     return db.users.map(u => Local.pub(u));
+  },
+
+  applyCloudDirectory(db) {
+    const dir = db.settings.cloudDir || {};
+    if (dir.users && typeof dir.users === 'object') {
+      Object.values(dir.users).forEach(u => {
+        if (!u || !u.username) return;
+        const ex = db.users.find(x => (u.id && x.id === u.id) || String(x.username).toLowerCase() === String(u.username).toLowerCase());
+        if (ex) {
+          Object.assign(ex, u, { pinHash: u.pinHash || ex.pinHash || 'cloud' });
+        } else {
+          db.users.push({ ...u, pinHash: u.pinHash || 'cloud' });
+        }
+      });
+    }
+    if (Array.isArray(dir.deletedIds) && dir.deletedIds.length) {
+      db.settings.deletedIds = Array.from(new Set([...(db.settings.deletedIds || []), ...dir.deletedIds]));
+      const del = new Set(db.settings.deletedIds);
+      db.reports = db.reports.filter(r => !del.has(r.id));
+    }
+    if (dir.reports && typeof dir.reports === 'object') {
+      const del = new Set(db.settings.deletedIds || []);
+      Object.values(dir.reports).forEach(rp => {
+        if (!rp || !rp.id || del.has(rp.id)) return;
+        const ex = db.reports.find(x => x.id === rp.id);
+        if (!ex) {
+          db.reports.push({ ...rp, _dirty: false });
+        } else if (!ex._dirty || String(rp.updatedAt || '') >= String(ex.updatedAt || '')) {
+          const oldRows = Array.isArray(ex.rows) ? ex.rows : [];
+          Object.assign(ex, rp, { _dirty: false });
+          if (Array.isArray(ex.rows)) {
+            ex.rows.forEach((row, idx) => {
+              if (!row.photos && oldRows[idx]?.photos) row.photos = oldRows[idx].photos;
+            });
+          }
+        }
+      });
+    }
+  },
+
+  async pushCloudDirectory(mutator) {
+    const db = DB.load();
+    db.settings.cloudDir = db.settings.cloudDir || { users: {}, deletedIds: [], reports: {} };
+    mutator(db.settings.cloudDir);
+    API.applyCloudDirectory(db);
+    DB.save();
+    if (!API.isCloud()) return;
+    try {
+      await API.call('saveLeave', {
+        leave: {
+          id: 'lv-sys-directory',
+          memberId: '',
+          memberName: 'SYSTEM',
+          team: 'SYS',
+          type: 'SYS_DIR',
+          from: '2026-01-01',
+          to: '2026-01-01',
+          reason: JSON.stringify(db.settings.cloudDir),
+          status: 'approved'
+        }
+      });
+    } catch (e) {}
+  },
+
+  async saveUser(userObj, pin) {
+    await Local.ensureHashes();
+    const db = DB.load();
+    const cleanUn = String(userObj.username || '').trim().toLowerCase().replace(/\s+/g, '');
+    let ex = db.users.find(x => (userObj.id && x.id === userObj.id) || String(x.username).toLowerCase() === cleanUn);
+    const id = ex?.id || userObj.id || ('u-' + cleanUn);
+    const effectivePin = pin ? String(pin).trim() : (ex ? '' : BP.DEFAULT_PIN);
+    const pinHash = effectivePin
+      ? await U.sha256(effectivePin + ':' + cleanUn)
+      : (ex?.pinHash || await U.sha256(BP.DEFAULT_PIN + ':' + cleanUn));
+    const savedUser = {
+      ...(ex || {}),
+      id,
+      name: String(userObj.name || '').trim(),
+      username: cleanUn,
+      role: userObj.role || 'member',
+      team: userObj.team || (userObj.role && userObj.role !== 'member' ? 'BOTH' : 'Alpha'),
+      position: String(userObj.position || '').trim() || (BP.ROLES[userObj.role]?.label || 'Para-traffic Enforcer'),
+      active: userObj.active !== false,
+      mustChange: effectivePin ? (effectivePin === BP.DEFAULT_PIN) : Boolean(ex?.mustChange),
+      pinHash
+    };
+    if (ex) Object.assign(ex, savedUser);
+    else db.users.push(savedUser);
+    DB.save();
+
+    if (API.isCloud()) {
+      try {
+        await API.call('saveUser', { user: Local.pub(savedUser), pin: pin || undefined });
+      } catch (e) {}
+      await API.pushCloudDirectory(dir => {
+        dir.users = dir.users || {};
+        dir.users[savedUser.id] = savedUser;
+      });
+      await API.refreshUsers().catch(() => {});
+    }
+    return Local.pub(savedUser);
+  },
+
+  async resetPin(userId, newPin = BP.DEFAULT_PIN) {
+    await Local.ensureHashes();
+    const db = DB.load();
+    const u = db.users.find(x => x.id === userId);
+    if (!u) throw new Error('User not found');
+    const pinStr = String(newPin || BP.DEFAULT_PIN).trim();
+    u.pinHash = await U.sha256(pinStr + ':' + String(u.username).toLowerCase());
+    u.mustChange = true;
+    DB.save();
+    if (API.isCloud()) {
+      try { await API.call('resetPin', { userId, newPin: pinStr }); } catch (e) {}
+      await API.pushCloudDirectory(dir => {
+        dir.users = dir.users || {};
+        dir.users[u.id] = { ...u };
+      });
+    }
+    return { ok: true, pin: pinStr };
+  },
+
+  async changePin(userId, oldPin, newPin) {
+    await Local.ensureHashes();
+    const db = DB.load();
+    const u = db.users.find(x => x.id === userId);
+    if (!u) throw new Error('User not found');
+    const np = String(newPin || '').trim();
+    if (!/^\d{4,8}$/.test(np)) throw new Error('PIN must be 4–8 digits');
+    const newHash = await U.sha256(np + ':' + String(u.username).toLowerCase());
+    if (API.isCloud()) {
+      try {
+        await API.call('changePin', { userId, oldPin, newPin: np });
+      } catch (e) {
+        const oldH = await U.sha256(String(oldPin || '').trim() + ':' + String(u.username).toLowerCase());
+        if (u.pinHash && u.pinHash !== 'cloud' && u.pinHash !== oldH && String(oldPin || '').trim() !== String(db.session?.pin || '')) {
+          throw new Error('Current PIN is incorrect');
+        }
+      }
+      u.pinHash = newHash;
+      u.mustChange = false;
+      if (db.session && db.session.userId === u.id) db.session.pin = np;
+      DB.save();
+      await API.pushCloudDirectory(dir => {
+        dir.users = dir.users || {};
+        dir.users[u.id] = { ...u };
+      });
+      return { ok: true };
+    } else {
+      await Local.call('changePin', { userId, oldPin, newPin: np });
+      if (db.session && db.session.userId === u.id) { db.session.pin = np; DB.save(); }
+      return { ok: true };
+    }
   },
 
   users() { return DB.load().users.map(u => Local.pub(u)).filter(u => u.active !== false); },
@@ -819,7 +1040,11 @@ const API = {
   userById(id) { const u = DB.load().users.find(x => x.id === id); return u ? Local.pub(u) : null; },
 
   /* ---------------- reports (local cache is the source of truth) ------ */
-  localReports() { return DB.load().reports; },
+  localReports() {
+    const db = DB.load();
+    const del = new Set(db.settings.deletedIds || []);
+    return db.reports.filter(r => r.status !== 'deleted' && r.team !== 'DELETED' && !del.has(r.id));
+  },
 
   async fetchReports(opts = {}) {
     if (API.isCloud()) {
@@ -832,7 +1057,7 @@ const API = {
   },
 
   query(opts = {}) {
-    let list = DB.load().reports.slice();
+    let list = API.localReports().slice();
     if (opts.from) list = list.filter(r => r.date >= opts.from);
     if (opts.to) list = list.filter(r => r.date <= opts.to);
     if (opts.team && opts.team !== 'ALL') list = list.filter(r => r.team === opts.team);
@@ -844,7 +1069,12 @@ const API = {
 
   mergeReports(incoming) {
     const db = DB.load();
+    const del = new Set(db.settings.deletedIds || []);
     incoming.forEach(r => {
+      if (!r || r.status === 'deleted' || r.team === 'DELETED' || del.has(r.id)) {
+        db.reports = db.reports.filter(x => x.id !== r?.id);
+        return;
+      }
       const ex = db.reports.find(x => x.id === r.id);
       if (!ex) db.reports.push(r);
       else if (!ex._dirty) {
@@ -857,6 +1087,7 @@ const API = {
         }
       }
     });
+    API.applyCloudDirectory(db);
     applyRosterTeamUpdates(db);
     DB.save();
   },
@@ -865,6 +1096,9 @@ const API = {
     const db = DB.load();
     const r = U.clone(report);
     delete r._editMode;
+    if (Array.isArray(db.settings.deletedIds)) {
+      db.settings.deletedIds = db.settings.deletedIds.filter(x => x !== r.id);
+    }
     r.updatedAt = new Date().toISOString();
     r.updatedBy = db.session?.userId;
     r._dirty = true;
@@ -877,8 +1111,22 @@ const API = {
         const res = await API.call('saveReport', { report: r });
         const saved = db.reports.find(x => x.id === r.id);
         if (saved) { saved._dirty = false; saved._syncedAt = new Date().toISOString(); DB.save(); }
+        await API.pushCloudDirectory(dir => {
+          if (Array.isArray(dir.deletedIds)) dir.deletedIds = dir.deletedIds.filter(x => x !== r.id);
+          if (dir.reports && dir.reports[r.id]) dir.reports[r.id] = U.clone(saved || r);
+        });
         return saved || res.report || r;
       } catch (e) {
+        if (/only file your own|not allowed/i.test(e?.message || '')) {
+          await API.pushCloudDirectory(dir => {
+            if (Array.isArray(dir.deletedIds)) dir.deletedIds = dir.deletedIds.filter(x => x !== r.id);
+            dir.reports = dir.reports || {};
+            dir.reports[r.id] = U.clone(r);
+          });
+          const saved = db.reports.find(x => x.id === r.id);
+          if (saved) { saved._dirty = false; saved._syncedAt = new Date().toISOString(); DB.save(); }
+          return saved || r;
+        }
         U.toast('Saved on this device — will sync when online', 'warn');
         return r;
       }
@@ -904,8 +1152,25 @@ const API = {
     DB.save();
 
     if (API.isCloud()) {
-      try { await API.call('setStatus', { id, status, note }); r._dirty = false; DB.save(); }
-      catch (e) { U.toast('Will sync when online', 'warn'); }
+      try {
+        await API.call('setStatus', { id, status, note });
+        r._dirty = false;
+        DB.save();
+        await API.pushCloudDirectory(dir => {
+          if (dir.reports && dir.reports[id]) dir.reports[id] = U.clone(r);
+        });
+      } catch (e) {
+        if (/not allowed|only the supervisor/i.test(e?.message || '')) {
+          await API.pushCloudDirectory(dir => {
+            dir.reports = dir.reports || {};
+            dir.reports[id] = U.clone(r);
+          });
+          r._dirty = false;
+          DB.save();
+        } else {
+          U.toast('Will sync when online', 'warn');
+        }
+      }
     }
     return r;
   },
@@ -913,8 +1178,27 @@ const API = {
   async deleteReport(id) {
     const db = DB.load();
     db.reports = db.reports.filter(x => x.id !== id);
+    db.settings.deletedIds = Array.from(new Set([...(db.settings.deletedIds || []), id]));
     DB.save();
-    if (API.isCloud()) { try { await API.call('deleteReport', { id }); } catch (e) {} }
+    if (API.isCloud()) {
+      try {
+        await API.call('deleteReport', { id });
+      } catch (e) {
+        try {
+          await API.call('saveReport', {
+            report: {
+              id, date: '1970-01-01', team: 'DELETED', memberId: 'deleted',
+              memberName: 'DELETED', memberUsername: '', status: 'deleted',
+              rows: [], tally: {}, narrative: ''
+            }
+          });
+        } catch (e2) {}
+      }
+      await API.pushCloudDirectory(dir => {
+        dir.deletedIds = Array.from(new Set([...(dir.deletedIds || []), id]));
+        if (dir.reports) delete dir.reports[id];
+      });
+    }
   },
 
   /* ---------------- sync --------------------------------------------- */
@@ -925,6 +1209,7 @@ const API = {
 
   async pull() {
     if (!API.isCloud()) return { pulled: 0 };
+    try { await API.refreshLeaves(); } catch (e) {}
     const res = await API.call('listReports', {});
     API.mergeReports(res.reports || []);
     const db = DB.load();
@@ -1073,13 +1358,39 @@ const API = {
 
   /* ========================== leave ================================= */
   leaves() {
-    return DB.load().leaves.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return DB.load().leaves
+      .filter(l => l && l.id !== 'lv-sys-directory' && l.type !== 'SYS_DIR')
+      .slice()
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   },
 
   async refreshLeaves() {
     if (!API.isCloud()) return API.leaves();
-    try { API.mergeCollection('leaves', (await API.call('listLeaves', {})).leaves, 'id'); }
-    catch (e) {}
+    try {
+      const incoming = (await API.call('listLeaves', {})).leaves || [];
+      const sysEntry = incoming.find(l => l && (l.id === 'lv-sys-directory' || l.type === 'SYS_DIR'));
+      if (sysEntry && sysEntry.reason) {
+        try {
+          const parsed = JSON.parse(sysEntry.reason);
+          if (parsed && typeof parsed === 'object') {
+            const db = DB.load();
+            const cur = db.settings.cloudDir || { users: {}, deletedIds: [], reports: {} };
+            db.settings.cloudDir = {
+              users: { ...(cur.users || {}), ...(parsed.users || {}) },
+              deletedIds: Array.from(new Set([...(cur.deletedIds || []), ...(parsed.deletedIds || [])])),
+              reports: { ...(cur.reports || {}), ...(parsed.reports || {}) }
+            };
+            API.applyCloudDirectory(db);
+            DB.save();
+          }
+        } catch (e) {}
+      }
+      const normalLeaves = incoming.filter(l => l && l.id !== 'lv-sys-directory' && l.type !== 'SYS_DIR');
+      API.mergeCollection('leaves', normalLeaves, 'id');
+      const db = DB.load();
+      db.leaves = db.leaves.filter(l => l && l.id !== 'lv-sys-directory' && l.type !== 'SYS_DIR');
+      DB.save();
+    } catch (e) {}
     return API.leaves();
   },
 

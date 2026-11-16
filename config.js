@@ -26,7 +26,7 @@ const BP = {
         Paste the /exec URL you get after deploying Code.gs  (see SETUP.md)
         Leave empty ("") to run in LOCAL / DEMO mode — data stays on the phone.
      --------------------------------------------------------------------- */
-  API_URL: 'https://script.google.com/macros/s/AKfycbxrFWZCOThvy_qht3ZyBxfRYhB1dOR04Ov6imcatmF7H_jOXvGeHI0u2rx-7FhJaAd-/exec',
+  API_URL: '',
 
   /* Token that Apps Script asks for on write actions (see SETUP.md)      */
   SYNC_INTERVAL_MS: 60 * 1000,
@@ -84,12 +84,12 @@ const BP = {
   DEFAULT_PIN: '1234',
 
   users: [
-    { id: 'u-gado',        username: 'gado',        name: 'Mark Anthony Gado',     role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
+    { id: 'u-montemor',    username: 'montemor',    name: 'Raymund Montemor',      role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
     { id: 'u-tiang',       username: 'tiang',       name: 'Angelo Tiang',          role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
     { id: 'u-macatubal',   username: 'macatubal',   name: 'Mike Vincent Macatubal',role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
     { id: 'u-aliones',     username: 'aliones',     name: 'Marlon Aliones',        role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
 
-    { id: 'u-montemor',    username: 'montemor',    name: 'Raymund Montemor',      role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
+    { id: 'u-gado',        username: 'gado',        name: 'Mark Anthony Gado',     role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
     { id: 'u-quitain',     username: 'quitain',     name: 'Bernard Quitain',       role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
     { id: 'u-guintangan',  username: 'guintangan',  name: 'Angelito Guintangan',   role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
     { id: 'u-delacruz',    username: 'delacruz',    name: 'Juan Dela Cruz',        role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
@@ -129,7 +129,7 @@ BP.TALLY_FIELDS = [
 BP.NAV = {
   member:     ['dashboard', 'encode', 'notices', 'duty', 'reports', 'monthly'],
   leader:     ['dashboard', 'monitoring', 'notices', 'duty', 'reports', 'monthly'],
-  supervisor: ['dashboard', 'monitoring', 'notices', 'duty', 'reports', 'monthly'],
+  supervisor: ['dashboard', 'monitoring', 'notices', 'duty', 'reports', 'monthly', 'users'],
   admin:      ['dashboard', 'monitoring', 'notices', 'duty', 'reports', 'monthly', 'users', 'settings']
 };
 
