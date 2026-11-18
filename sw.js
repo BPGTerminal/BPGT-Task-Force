@@ -5,7 +5,7 @@
    Google Sheets by the app when a connection returns.
    ========================================================================= */
 
-const VERSION = 'bpgt-v1.2.3';
+const VERSION = 'bpgt-v1.2.4';
 const SHELL = [
   './',
   'index.html',

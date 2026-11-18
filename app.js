@@ -204,6 +204,12 @@ function enterApp(u) {
   go(App.view);
   updateSyncPill();
   syncNow(true);
+  if (App._autoPollTimer) clearInterval(App._autoPollTimer);
+  App._autoPollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && me() && API.isCloud()) {
+      syncNow(true);
+    }
+  }, 25000);
 }
 
 const shortDate = iso => {
@@ -218,11 +224,11 @@ const initials = n => (n || 'TF').split(/\s+/).filter(Boolean).slice(0, 2).map(w
 function registerSW() {
   if ('caches' in window) {
     caches.keys().then(keys => {
-      keys.filter(k => k !== 'bpgt-v1.2.3').forEach(k => caches.delete(k));
+      keys.filter(k => k !== 'bpgt-v1.2.4').forEach(k => caches.delete(k));
     }).catch(() => {});
   }
   if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
-  navigator.serviceWorker.register('sw.js?v=1.2.3').then(reg => {
+  navigator.serviceWorker.register('sw.js?v=1.2.4').then(reg => {
     try { reg.update(); } catch (e) {}
   }).catch(e => console.warn('SW not registered', e.message));
 }
@@ -438,6 +444,7 @@ function viewDashboard() {
   const dutyTargetCount = onDutyTodayMembers.length || teamMembers.length;
   const dutyTeamsToday = dutyTeamsForDate(U.today());
   const submittedToday = new Set(todayRep.map(r => r.memberId));
+  const todayEntries = U.sum(todayRep, r => (r.rows || []).length);
   const pending = all.filter(r => r.status === 'submitted').length;
   const violations = U.sum(mine, r => (r.rows || []).filter(x => x.violation).length);
   const entries = U.sum(mine, r => (r.rows || []).length);
@@ -496,7 +503,7 @@ function viewDashboard() {
       <div class="btn-row" style="margin-top:9px"><button class="btn sm primary" data-report="${U.esc(returned[0].id)}">Open report</button></div></div></div>` : ''}
 
   <div class="kpis">
-    ${kpi("Today's submissions", `${submittedToday.size}<span style="font-size:14px;color:#8a97b3"> / ${dutyTargetCount}</span>`, isMember() ? `${u.team} Team (${TEAM_DUTY_LABEL[u.team] || ''})` : `On duty today: ${dutyTeamsToday.join(' & ')}`, 'navy')}
+    ${kpi("Today's submissions", `${submittedToday.size}<span style="font-size:14px;color:#8a97b3"> / ${dutyTargetCount}</span>`, isMember() ? `${todayEntries} entr${todayEntries === 1 ? 'y' : 'ies'} today · ${u.team} Team` : `${todayEntries} entr${todayEntries === 1 ? 'y' : 'ies'} today · On duty: ${dutyTeamsToday.join(' & ')}`, 'navy')}
     ${kpi('Period entries', U.nf(entries), U.esc(p.name))}
     ${kpi('Violations noted', U.nf(violations), 'apprehension entries')}
     ${canMonitor()
@@ -512,16 +519,18 @@ function viewDashboard() {
     <p class="hint">Scheduled duty: <b>Alpha Team (Mon–Thu)</b> · <b>Zulu Team (Fri–Mon)</b></p>
     ${teamMembers.map(m => {
       const onDuty = isTeamOnDuty(m.team, U.today());
-      const filed = submittedToday.has(m.id);
+      const repToday = todayRep.find(r => r.memberId === m.id);
+      const filed = Boolean(repToday);
+      const repEntries = (repToday?.rows || []).length;
       return `
-      <div class="session-row">
+      <div class="session-row" ${repToday ? `data-report="${U.esc(repToday.id)}" style="cursor:pointer"` : ''}>
         <span class="dot ${filed ? 'on' : (onDuty ? 'off' : '')}" style="${!filed && !onDuty ? 'background:#cbd3e6' : ''}"></span>
         <div style="flex:1">
           <div style="font-size:13.5px;font-weight:600">${U.esc(m.name)}</div>
           <div class="small">${U.esc(m.team)} Team · ${U.esc(TEAM_DUTY_LABEL[m.team] || '')}${onDuty ? ' (On duty today)' : ' (Off duty today)'}</div>
         </div>
         ${filed
-          ? `<span class="badge ok">Filed</span>`
+          ? `<span class="badge ok">Filed (${repEntries} entr${repEntries === 1 ? 'y' : 'ies'})</span>`
           : (onDuty ? `<span class="badge draft">No report</span>` : `<span class="badge">Off duty (${U.esc(TEAM_DUTY_LABEL[m.team] || '')})</span>`)}
       </div>`;
     }).join('')}
@@ -529,13 +538,15 @@ function viewDashboard() {
 
   <div class="card">
     <h3>${isMember() ? 'My recent reports' : 'Latest submissions'}</h3>
-    <p class="hint">${isMember() ? 'Tap a report to review or edit it' : 'Tap to verify, return or approve'}</p>
+    <p class="hint">${isMember() ? 'Tap a report to review or edit it' : 'Tap to verify, return or approve (each daily card combines all entries filed by that member on that date)'}</p>
     ${(() => {
-      const list = (isMember() ? mine : all).slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
+      const list = (isMember() ? mine : all).slice()
+        .sort((a, b) => b.date.localeCompare(a.date) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+        .slice(0, 12);
       return list.length ? list.map(r => reportCard(r, !isMember())).join('')
         : emptyState('No reports yet', isMember() ? 'Tap “Encode today” to file your first report.' : 'Submissions will appear here.');
     })()}
-    ${(isMember() ? mine : all).length > 6 ? `<div style="text-align:center;margin-top:10px"><button class="btn ghost sm" data-nav="reports">See all reports</button></div>` : ''}
+    ${(isMember() ? mine : all).length > 12 ? `<div style="text-align:center;margin-top:10px"><button class="btn ghost sm" data-nav="reports">See all reports</button></div>` : ''}
   </div>
 
   ${App.deferredInstall ? `<div class="banner navy"><div class="ic">↓</div><div><b>Install this app</b><p>Add BPGT TF Reports to your home screen so it works even without a signal.</p>

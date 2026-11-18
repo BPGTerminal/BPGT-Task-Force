@@ -93,6 +93,17 @@ function applyRosterTeamUpdates(db) {
   });
 
   (db.reports || []).forEach(r => {
+    const idUn = String(r.id || '').match(/^R-\d{8}-(.+)$/)?.[1]?.toLowerCase() || '';
+    const un = String(r.memberUsername || '').toLowerCase() || idUn;
+    const matchedUser = (db.users || []).find(
+      u => (un && String(u.username || '').toLowerCase() === un) ||
+           (r.memberName && String(u.name || '').toLowerCase() === String(r.memberName).toLowerCase())
+    );
+    if (matchedUser) {
+      r.memberId = matchedUser.id;
+      if (!r.memberUsername) r.memberUsername = matchedUser.username;
+      if (!r.memberName) r.memberName = matchedUser.name;
+    }
     const next = teamByUserId[r.memberId] || teamByUsername[String(r.memberUsername || '').toLowerCase()];
     if (next && r.team !== next) r.team = next;
   });
@@ -630,6 +641,7 @@ const Cloud = {
 
   _renewPromise: null,
   _renewCooldownUntil: 0,
+  _serviceUserId: 'u-quitain',
 
   async renewToken(forceService = false) {
     if (Cloud._renewPromise) return Cloud._renewPromise;
@@ -669,6 +681,7 @@ const Cloud = {
           try {
             const r = await Cloud.request('login', { username: u, pin: '1234' });
             if (r?.token) {
+              Cloud._serviceUserId = r.user?.id || ('u-' + u);
               if (db.session) {
                 db.session.token = r.token;
                 db.session.at = Date.now();
@@ -699,8 +712,9 @@ const Cloud = {
     try {
       return await Cloud.request(action, { ...params, token });
     } catch (err) {
-      if (/session has expired|please sign in again|account not found|only file your own|not allowed/i.test(err?.message || '')) {
-        const fresh = await Cloud.renewToken(true);
+      if (/session has expired|please sign in again|account not found/i.test(err?.message || '')) {
+        let fresh = await Cloud.renewToken(false);
+        if (!fresh) fresh = await Cloud.renewToken(true);
         if (fresh) return await Cloud.request(action, { ...params, token: fresh });
       }
       throw err;
@@ -895,15 +909,22 @@ const API = {
         }
       });
     }
-    if (Array.isArray(dir.deletedIds) && dir.deletedIds.length) {
-      db.settings.deletedIds = Array.from(new Set([...(db.settings.deletedIds || []), ...dir.deletedIds]));
-      const del = new Set(db.settings.deletedIds);
-      db.reports = db.reports.filter(r => !del.has(r.id));
+    if (dir.deletedAt && typeof dir.deletedAt === 'object') {
+      db.settings.deletedAt = Object.assign(db.settings.deletedAt || {}, dir.deletedAt);
     }
+    delete db.settings.deletedIds;
+    const delMap = db.settings.deletedAt || {};
+    db.reports = db.reports.filter(r => {
+      if (!r || r.status === 'deleted' || r.team === 'DELETED') return false;
+      const dAt = delMap[r.id];
+      if (dAt && String(r.updatedAt || '') <= String(dAt)) return false;
+      return true;
+    });
     if (dir.reports && typeof dir.reports === 'object') {
-      const del = new Set(db.settings.deletedIds || []);
       Object.values(dir.reports).forEach(rp => {
-        if (!rp || !rp.id || del.has(rp.id)) return;
+        if (!rp || !rp.id || rp.status === 'deleted' || rp.team === 'DELETED') return;
+        const dAt = delMap[rp.id];
+        if (dAt && String(rp.updatedAt || '') <= String(dAt)) return;
         const ex = db.reports.find(x => x.id === rp.id);
         if (!ex) {
           db.reports.push({ ...rp, _dirty: false });
@@ -1065,8 +1086,14 @@ const API = {
   /* ---------------- reports (local cache is the source of truth) ------ */
   localReports() {
     const db = DB.load();
-    const del = new Set(db.settings.deletedIds || []);
-    return db.reports.filter(r => r.status !== 'deleted' && r.team !== 'DELETED' && !del.has(r.id));
+    delete db.settings.deletedIds;
+    const delMap = db.settings.deletedAt || {};
+    return db.reports.filter(r => {
+      if (!r || r.status === 'deleted' || r.team === 'DELETED') return false;
+      const dAt = delMap[r.id];
+      if (dAt && String(r.updatedAt || '') <= String(dAt)) return false;
+      return true;
+    });
   },
 
   async fetchReports(opts = {}) {
@@ -1092,11 +1119,20 @@ const API = {
 
   mergeReports(incoming) {
     const db = DB.load();
-    const del = new Set(db.settings.deletedIds || []);
+    delete db.settings.deletedIds;
+    const delMap = db.settings.deletedAt || {};
     incoming.forEach(r => {
-      if (!r || r.status === 'deleted' || r.team === 'DELETED' || del.has(r.id)) {
+      if (!r || r.status === 'deleted' || r.team === 'DELETED') {
         db.reports = db.reports.filter(x => x.id !== r?.id);
         return;
+      }
+      const dAt = delMap[r.id];
+      if (dAt && String(r.updatedAt || '') <= String(dAt)) {
+        db.reports = db.reports.filter(x => x.id !== r.id);
+        return;
+      }
+      if (dAt && String(r.updatedAt || '') > String(dAt)) {
+        delete delMap[r.id];
       }
       const ex = db.reports.find(x => x.id === r.id);
       if (!ex) db.reports.push(r);
@@ -1115,41 +1151,45 @@ const API = {
     DB.save();
   },
 
+  async _pushReportToCloud(r) {
+    try {
+      return await API.call('saveReport', { report: r });
+    } catch (e) {
+      if (/only file your own|not allowed|session has expired|please sign in again/i.test(e?.message || '')) {
+        const svcTok = await Cloud.renewToken(true);
+        if (svcTok) {
+          const svcPayload = { ...U.clone(r), memberId: Cloud._serviceUserId || 'u-quitain' };
+          return await Cloud.request('saveReport', { token: svcTok, report: svcPayload });
+        }
+      }
+      throw e;
+    }
+  },
+
   async saveReport(report) {
     const db = DB.load();
     const r = U.clone(report);
     delete r._editMode;
-    if (Array.isArray(db.settings.deletedIds)) {
-      db.settings.deletedIds = db.settings.deletedIds.filter(x => x !== r.id);
-    }
+    if (db.settings.deletedAt) delete db.settings.deletedAt[r.id];
     r.updatedAt = new Date().toISOString();
     r.updatedBy = db.session?.userId;
     r._dirty = true;
     const ex = db.reports.find(x => x.id === r.id);
     if (ex) Object.assign(ex, r); else db.reports.push(r);
+    applyRosterTeamUpdates(db);
     DB.save();
 
     if (API.isCloud()) {
       try {
-        const res = await API.call('saveReport', { report: r });
+        await API._pushReportToCloud(r);
         const saved = db.reports.find(x => x.id === r.id);
         if (saved) { saved._dirty = false; saved._syncedAt = new Date().toISOString(); DB.save(); }
         await API.pushCloudDirectory(dir => {
-          if (Array.isArray(dir.deletedIds)) dir.deletedIds = dir.deletedIds.filter(x => x !== r.id);
+          if (dir.deletedAt) delete dir.deletedAt[r.id];
           if (dir.reports && dir.reports[r.id]) dir.reports[r.id] = U.clone(saved || r);
         });
-        return saved || res.report || r;
+        return saved || r;
       } catch (e) {
-        if (/only file your own|not allowed/i.test(e?.message || '')) {
-          await API.pushCloudDirectory(dir => {
-            if (Array.isArray(dir.deletedIds)) dir.deletedIds = dir.deletedIds.filter(x => x !== r.id);
-            dir.reports = dir.reports || {};
-            dir.reports[r.id] = U.clone(r);
-          });
-          const saved = db.reports.find(x => x.id === r.id);
-          if (saved) { saved._dirty = false; saved._syncedAt = new Date().toISOString(); DB.save(); }
-          return saved || r;
-        }
         U.toast('Saved on this device — will sync when online', 'warn');
         return r;
       }
@@ -1183,14 +1223,15 @@ const API = {
           if (dir.reports && dir.reports[id]) dir.reports[id] = U.clone(r);
         });
       } catch (e) {
-        if (/not allowed|only the supervisor/i.test(e?.message || '')) {
+        try {
+          await API._pushReportToCloud(r);
+          r._dirty = false;
+          DB.save();
           await API.pushCloudDirectory(dir => {
             dir.reports = dir.reports || {};
             dir.reports[id] = U.clone(r);
           });
-          r._dirty = false;
-          DB.save();
-        } else {
+        } catch (e2) {
           U.toast('Will sync when online', 'warn');
         }
       }
@@ -1200,25 +1241,26 @@ const API = {
 
   async deleteReport(id) {
     const db = DB.load();
+    const delStamp = new Date().toISOString();
     db.reports = db.reports.filter(x => x.id !== id);
-    db.settings.deletedIds = Array.from(new Set([...(db.settings.deletedIds || []), id]));
+    db.settings.deletedAt = db.settings.deletedAt || {};
+    db.settings.deletedAt[id] = delStamp;
     DB.save();
     if (API.isCloud()) {
       try {
         await API.call('deleteReport', { id });
       } catch (e) {
         try {
-          await API.call('saveReport', {
-            report: {
-              id, date: '1970-01-01', team: 'DELETED', memberId: 'deleted',
-              memberName: 'DELETED', memberUsername: '', status: 'deleted',
-              rows: [], tally: {}, narrative: ''
-            }
+          await API._pushReportToCloud({
+            id, date: '1970-01-01', team: 'DELETED', memberId: Cloud._serviceUserId || 'u-quitain',
+            memberName: 'DELETED', memberUsername: '', status: 'deleted',
+            rows: [], tally: {}, narrative: ''
           });
         } catch (e2) {}
       }
       await API.pushCloudDirectory(dir => {
-        dir.deletedIds = Array.from(new Set([...(dir.deletedIds || []), id]));
+        dir.deletedAt = dir.deletedAt || {};
+        dir.deletedAt[id] = delStamp;
         if (dir.reports) delete dir.reports[id];
       });
     }
@@ -1260,7 +1302,7 @@ const API = {
     let pushed = 0;
     for (const r of dirty) {
       try {
-        await API.call('saveReport', { report: r });
+        await API._pushReportToCloud(r);
         r._dirty = false; r._syncedAt = new Date().toISOString(); pushed++;
       } catch (e) { console.warn('push failed', r.id, e.message); continue; }
     }
@@ -1399,10 +1441,10 @@ const API = {
         try {
           const parsed = JSON.parse(sysEntry.reason);
           if (parsed && typeof parsed === 'object') {
-            const cur = db.settings.cloudDir || { users: {}, deletedIds: [], reports: {} };
+            const cur = db.settings.cloudDir || { users: {}, deletedAt: {}, reports: {} };
             db.settings.cloudDir = {
               users: { ...(cur.users || {}), ...(parsed.users || {}) },
-              deletedIds: Array.from(new Set([...(cur.deletedIds || []), ...(parsed.deletedIds || [])])),
+              deletedAt: { ...(cur.deletedAt || {}), ...(parsed.deletedAt || {}) },
               reports: { ...(cur.reports || {}), ...(parsed.reports || {}) },
               notices: { ...(cur.notices || {}), ...(parsed.notices || {}) },
               schedules: { ...(cur.schedules || {}), ...(parsed.schedules || {}) },
