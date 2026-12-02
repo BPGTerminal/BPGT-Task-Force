@@ -1448,6 +1448,7 @@ const API = {
             db.settings.cloudDir = {
               users: { ...(cur.users || {}), ...(parsed.users || {}) },
               deletedAt: { ...(cur.deletedAt || {}), ...(parsed.deletedAt || {}) },
+              deletedPhotos: { ...(cur.deletedPhotos || {}), ...(parsed.deletedPhotos || {}) },
               reports: { ...(cur.reports || {}), ...(parsed.reports || {}) },
               notices: { ...(cur.notices || {}), ...(parsed.notices || {}) },
               schedules: { ...(cur.schedules || {}), ...(parsed.schedules || {}) },

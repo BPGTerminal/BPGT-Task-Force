@@ -1300,7 +1300,9 @@ function bindMonthly(root) {
         } else {
           const allIds = list.map(p => p.id).join(',');
           grid.innerHTML = list.map((p, idx) => `
-            <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff;display:flex;flex-direction:column">
+            <div style="position:relative;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff;display:flex;flex-direction:column">
+              <button type="button" data-action="del-report-photo" data-id="${U.esc(p.id)}" title="Remove photo from report"
+                      style="position:absolute;top:6px;right:6px;z-index:2;width:24px;height:24px;border-radius:50%;border:0;background:rgba(180,35,24,.92);color:#fff;font-weight:700;font-size:15px;line-height:22px;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.3)">×</button>
               <div style="height:128px;background:#0b1730;display:flex;align-items:center;justify-content:center;cursor:pointer"
                    data-action="lightbox" data-ids="${U.esc(allIds)}" data-index="${idx}">
                 <img src="${p.thumb || p.full || p.dataUrl}" alt="Photo ${idx + 1}" style="width:100%;height:128px;object-fit:contain;display:block">
@@ -1738,6 +1740,17 @@ async function handleAction(action, data, el, ev) {
       hydrateShots();
       return;
     }
+    case 'del-report-photo': {
+      if (!confirm('Remove this photo from the report and PDF?')) return;
+      await Photos.remove(data.id);
+      U.toast('Photo removed from report', 'ok');
+      if (data.reportId) {
+        return openReport(data.reportId);
+      }
+      closeModal();
+      render();
+      return;
+    }
 
     /* --- encode -------------------------------------------------------- */
     case 'add-row': {
@@ -1998,10 +2011,14 @@ function reportDetailHTML(r, photos = []) {
 
   ${photos.length ? `<h4 style="margin:16px 0 6px;font-size:13px;letter-spacing:.4px;text-transform:uppercase;color:#59668a">Photo documentation <span style="color:#9aa5bd">(${photos.length})</span></h4>
     <div class="gallery">${photos.map((ph, k) => `
-      <button class="gshot" data-action="lightbox" data-index="${k}" data-ids="${photos.map(x => x.id).join(',')}">
-        <img src="${ph.thumb}" alt="">
-        <span>${U.esc(ph.plate || ph.post || '')}</span>
-      </button>`).join('')}</div>` : ''}
+      <div class="gshot" style="position:relative">
+        <button type="button" data-action="del-report-photo" data-id="${U.esc(ph.id)}" data-report-id="${U.esc(r.id)}" title="Remove photo"
+                style="position:absolute;top:4px;right:4px;z-index:2;width:22px;height:22px;border-radius:50%;border:0;background:rgba(180,35,24,.92);color:#fff;font-weight:700;font-size:14px;line-height:20px;cursor:pointer">×</button>
+        <div data-action="lightbox" data-index="${k}" data-ids="${photos.map(x => x.id).join(',')}" style="cursor:pointer">
+          <img src="${ph.thumb}" alt="">
+          <span>${U.esc(ph.plate || ph.post || '')}</span>
+        </div>
+      </div>`).join('')}</div>` : ''}
 
   ${r.narrative ? `<h4 style="margin:16px 0 4px;font-size:13px;letter-spacing:.4px;text-transform:uppercase;color:#59668a">Incidents / concerns / recommendations</h4>
     <p style="margin:0;font-size:13.5px;white-space:pre-wrap">${U.esc(r.narrative)}</p>` : ''}
@@ -2700,11 +2717,11 @@ async function openLightbox(ids, index) {
         <dt>Violation</dt><dd>${U.esc(p.violation || '—')}</dd>
         <dt>Saved to Drive</dt><dd>${p.driveUrl ? `<a href="${U.esc(p.driveUrl)}" target="_blank" rel="noopener">Open</a>` : (p.driveId ? 'Uploaded to BPGT Photos' : (API.isCloud() ? 'pending upload' : 'this device only'))}</dd>
       </dl>`,
-    footer: list.length > 1
+    footer: `<button class="btn danger sm" data-action="del-report-photo" data-id="${U.esc(p.id)}">${icon('trash')} Delete photo</button>` + (list.length > 1
       ? `<button class="btn ghost sm" data-action="lightbox" data-ids="${ids.join(',')}" data-index="${Math.max(0, index - 1)}">‹ Prev</button>
          <button class="btn ghost sm" data-action="lightbox" data-ids="${ids.join(',')}" data-index="${Math.min(list.length - 1, index + 1)}">Next ›</button>
          <button class="btn gold sm" data-action="close-modal">Close</button>`
-      : `<button class="btn gold" data-action="close-modal">Close</button>`
+      : `<button class="btn gold sm" data-action="close-modal">Close</button>`)
   });
 }
 

@@ -342,8 +342,8 @@ const Monthly = (() => {
   .phgrid tr.phrow { page-break-inside: avoid; break-inside: avoid; }
   .phgrid td.ph { border: 1px solid #999; padding: 4px; width: 33.33%; vertical-align: top; background: #fff; page-break-inside: avoid; break-inside: avoid; }
   .phgrid td.ph.empty { border: 1px dashed #ccc; background: transparent; }
-  .phbox { width: 100%; height: 155px; background: #0f172a; overflow: hidden; border-radius: 2px; }
-  .phbox img { width: 100%; height: 155px; object-fit: contain; display: block; margin: 0 auto; }
+  .phbox { width: 100%; height: 118px; background: #0f172a; overflow: hidden; border-radius: 2px; }
+  .phbox img { width: 100%; height: 118px; object-fit: contain; display: block; margin: 0 auto; }
   .phcap { font-family: Arial, Helvetica, sans-serif; font-size: 7.4pt; margin-top: 4px; line-height: 1.3; color: #111; }
   .phtop { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 2px; }
   .phteam { display: inline-block; padding: 0.5px 4px; border-radius: 2px; font-size: 6.5pt; font-weight: bold; letter-spacing: .3px; }
