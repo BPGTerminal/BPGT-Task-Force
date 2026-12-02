@@ -1233,6 +1233,12 @@ function viewMonthly() {
     ${data.rows.length > 12 ? `<p class="sig-note" style="margin-top:8px">Showing 12 of ${data.rows.length} entries — all of them print in the PDF.</p>` : ''}
   </div>
 
+  <div class="card" id="monthly-photo-card">
+    <h3>Photo documentation — included in PDF</h3>
+    <p class="hint" id="monthly-photo-sub">Loading field photos for ${team === 'ALL' ? 'Alpha + Zulu (combined)' : U.esc(team) + ' Team'}…</p>
+    <div id="monthly-photo-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:10px"></div>
+  </div>
+
   <div class="card">
     <h3>Per-member tally</h3>
     <p class="hint">Who filed, and what they reported.</p>
@@ -1271,16 +1277,49 @@ function bindMonthly(root) {
   if (p) p.addEventListener('change', e => { App.monthly.monthKey = e.target.value; render(); });
   if (t) t.addEventListener('change', e => { App.monthly.team = e.target.value; render(); });
 
-  // photo count for the appendix (IndexedDB is async)
+  // photo count + gallery for the appendix (IndexedDB + Cloud Seed is async)
   (async () => {
     const el = root.querySelector('#photo-count');
-    if (!el) return;
+    const sub = root.querySelector('#monthly-photo-sub');
+    const grid = root.querySelector('#monthly-photo-grid');
     const period = Monthly.MONTHKEY_NAMES(App.monthly.monthKey);
     const data = Monthly.aggregate(App.monthly.team, period);
     try {
-      const n = (await Photos.byReports(data.included.map(r => r.id))).length;
-      el.textContent = n ? `${n} photo(s) in the appendix` : 'no photos in this period';
-    } catch (e) { el.textContent = 'photos unavailable'; }
+      const list = await Photos.forSummary(period, App.monthly.team, data.included.map(r => r.id));
+      const n = list.length;
+      if (el) el.textContent = n ? `${n} photo(s) in the PDF` : 'no photos in this period';
+      if (sub) {
+        const tName = App.monthly.team === 'ALL' ? 'Alpha + Zulu (combined)' : `${App.monthly.team} Team`;
+        sub.textContent = n
+          ? `All ${n} field photo(s) for ${tName} (${period.label}) are automatically embedded in the PDF report.`
+          : `No field photos recorded for ${tName} in this period.`;
+      }
+      if (grid) {
+        if (!n) {
+          grid.innerHTML = `<div class="small" style="color:var(--muted)">No photos for this selection.</div>`;
+        } else {
+          const allIds = list.map(p => p.id).join(',');
+          grid.innerHTML = list.map((p, idx) => `
+            <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff;display:flex;flex-direction:column">
+              <div style="height:128px;background:#0b1730;display:flex;align-items:center;justify-content:center;cursor:pointer"
+                   data-action="lightbox" data-ids="${U.esc(allIds)}" data-index="${idx}">
+                <img src="${p.thumb || p.full || p.dataUrl}" alt="Photo ${idx + 1}" style="width:100%;height:128px;object-fit:contain;display:block">
+              </div>
+              <div style="padding:7px 8px;font-size:11.5px;line-height:1.35">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
+                  <b>#${idx + 1} · ${U.esc(Monthly.dshort(p.date))}</b>
+                  <span class="badge team-${U.esc(p.team || 'Alpha')}" style="font-size:10px;padding:1px 6px">${U.esc(p.team || '')}</span>
+                </div>
+                <div style="margin-top:2px"><b>${U.esc(p.post || '—')}</b>${p.plate ? ` · Plate: <b>${U.esc(p.plate)}</b>` : ''}</div>
+                <div style="color:#8f2318;font-weight:600">${U.esc(p.violation || 'Field Documentation')}</div>
+                <div class="small" style="margin-top:1px">${U.esc(p.member || p.memberName || '')}</div>
+              </div>
+            </div>`).join('');
+        }
+      }
+    } catch (e) {
+      if (el) el.textContent = 'photos unavailable';
+    }
   })();
 }
 
@@ -1319,10 +1358,17 @@ async function currentReportHTML() {
   let photos = [];
   try {
     const ids = data.included.map(r => r.id);
-    const found = await Photos.byReports(ids);
-    photos = found.slice(0, 30).map(p => ({
-      thumb: p.thumb, date: p.date, post: p.post, plate: p.plate,
-      violation: p.violation, member: p.member
+    const found = await Photos.forSummary(period, App.monthly.team, ids);
+    photos = found.slice(0, 60).map(p => ({
+      thumb: p.thumb || p.full || p.dataUrl,
+      full: p.full || p.dataUrl || p.thumb,
+      dataUrl: p.dataUrl || p.full || p.thumb,
+      date: p.date,
+      team: p.team,
+      post: p.post,
+      plate: p.plate,
+      violation: p.violation,
+      member: p.member || p.memberName
     }));
   } catch (e) {}
   let html = Monthly.buildHTML(data, logos, photos);
@@ -1976,10 +2022,17 @@ async function printDailyReport(id) {
     const byId = new Map();
     const ids = (r.rows || []).flatMap(x => x.photos || []);
     for (const pid of ids) { const p = await Photos.get(pid); if (p) byId.set(p.id, p); }
-    if (!byId.size) (await Photos.byReports([r.id])).forEach(p => byId.set(p.id, p));
+    (await Photos.byReports([r.id])).forEach(p => { if (p) byId.set(p.id, p); });
     photos = Array.from(byId.values()).map(p => ({
-      thumb: p.thumb, date: p.date || r.date, post: p.post, plate: p.plate,
-      violation: p.violation, member: p.member || r.memberName
+      thumb: p.thumb || p.full || p.dataUrl,
+      full: p.full || p.dataUrl || p.thumb,
+      dataUrl: p.dataUrl || p.full || p.thumb,
+      date: p.date || r.date,
+      team: p.team || r.team,
+      post: p.post,
+      plate: p.plate,
+      violation: p.violation,
+      member: p.member || r.memberName
     }));
   } catch (e) {}
   const rows = (r.rows || []).filter(x => x.time || x.violation || x.plate || x.remarks).map(x => ({
@@ -2026,8 +2079,8 @@ async function openReport(id) {
     const byId = new Map();
     const ids = (r.rows || []).flatMap(x => x.photos || []);
     for (const pid of ids) { const p = await Photos.get(pid); if (p) byId.set(p.id, p); }
-    if (!byId.size) (await Photos.byReports([r.id])).forEach(p => byId.set(p.id, p));
-    photos = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    (await Photos.byReports([r.id])).forEach(p => { if (p) byId.set(p.id, p); });
+    photos = Array.from(byId.values()).sort((a, b) => String(a.createdAt || a.id).localeCompare(String(b.createdAt || b.id)));
   } catch (e) {}
   const role = me().role;
   const owner = me().id === r.memberId;

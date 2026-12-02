@@ -2,8 +2,9 @@
    report.js — monthly summary: aggregation + printable/PDF document
    -------------------------------------------------------------------------
    The layout mirrors the official BPGT TF Daily Reporting Form (page 1 duty
-   activity log + page 2 summary & signatories) but consolidated for a whole
-   reporting period: 26th of the preceding month → 25th of the current month.
+   activity log + page 2 summary, incidents, photo documentation & signatories)
+   consolidated for a whole reporting period: 26th of the preceding month →
+   25th of the current month.
    Only <table> based markup is used so the very same HTML renders correctly
    in Chrome/Android "Save as PDF" AND in Apps Script's HTML→PDF converter.
    ========================================================================= */
@@ -40,24 +41,53 @@ const Monthly = (() => {
     return periodByMonth(y, m);
   };
 
+  function resolveCanonicalTeam(memberName, usernameOrReportId, fallbackTeam) {
+    const mLow = String(memberName || '').toLowerCase().trim();
+    const rLow = String(usernameOrReportId || '').toLowerCase().trim();
+    if (typeof BP !== 'undefined' && Array.isArray(BP.users)) {
+      for (const u of BP.users) {
+        if (!u || !u.team || u.team === 'BOTH') continue;
+        if (mLow && String(u.name || '').toLowerCase().trim() === mLow) return u.team;
+        if (u.username && (rLow === String(u.username).toLowerCase() || rLow.endsWith('-' + String(u.username).toLowerCase()))) {
+          return u.team;
+        }
+      }
+    }
+    if (mLow.includes('montemor') || mLow.includes('aliones') || mLow.includes('macatubal') || mLow.includes('tiang')) return 'Alpha';
+    if (mLow.includes('gado') || mLow.includes('quitain') || mLow.includes('guintangan') || mLow.includes('dela cruz')) return 'Zulu';
+    if (rLow.endsWith('-montemor') || rLow.endsWith('-aliones') || rLow.endsWith('-macatubal') || rLow.endsWith('-tiang')) return 'Alpha';
+    if (rLow.endsWith('-gado') || rLow.endsWith('-quitain') || rLow.endsWith('-guintangan') || rLow.endsWith('-delacruz')) return 'Zulu';
+    return fallbackTeam || 'Alpha';
+  }
+
   /* ==================================================================
      AGGREGATION
      ================================================================== */
   function aggregate(team, period) {
-    const included = API.query({ from: period.from, to: period.to, team })
-      .filter(r => !['draft', 'returned'].includes(r.status));
+    const allInPeriod = API.query({ from: period.from, to: period.to, team: 'ALL' }).map(r => ({
+      ...r,
+      team: resolveCanonicalTeam(r.memberName, r.memberUsername || r.id, r.team)
+    }));
+    const matchingTeam = allInPeriod.filter(r => !team || team === 'ALL' ? true : r.team === team);
+    const included = matchingTeam.filter(r => !['draft', 'returned'].includes(r.status));
 
     // duty activity log rows
     const rows = [];
+    const seenRowKeys = new Set();
     included.forEach(r => {
       (r.rows || []).forEach(x => {
         if (!x.time && !x.violation && !x.plate && !x.remarks) return;   // ignore blank rows
+        const postVal = x.post === 'OTHERS' && x.postOther ? x.postOther : (x.post || '');
+        const plateVal = (x.plate || '').trim();
+        const vioVal = (x.violation || '').trim();
+        const key = `${r.date}|${String(r.memberName || '').toLowerCase()}|${plateVal.toUpperCase()}|${postVal.toUpperCase()}|${vioVal.toUpperCase()}`;
+        seenRowKeys.add(key);
         rows.push({
           date: r.date,
           time: x.time || '',
-          post: x.post === 'OTHERS' && x.postOther ? x.postOther : (x.post || ''),
-          violation: x.violation || '',
-          plate: x.plate || '',
+          post: postVal,
+          violation: vioVal,
+          plate: plateVal,
           driver: x.driver || '',
           ct: x.ct || '',
           remarks: x.remarks || '',
@@ -66,7 +96,42 @@ const Monthly = (() => {
         });
       });
     });
-    rows.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+
+    // Include photo-documented apprehensions when a report recorded plate/violation on the photo attachment
+    if (typeof Photos !== 'undefined' && typeof Photos.seedPhotosSync === 'function') {
+      const seedPhotos = Photos.seedPhotosSync();
+      for (const sp of seedPhotos) {
+        const spTeam = resolveCanonicalTeam(sp.member || sp.memberName, sp.reportId, sp.team);
+        if (team && team !== 'ALL' && spTeam !== team) continue;
+        if (!sp.date || sp.date < period.from || sp.date > period.to) continue;
+        const plateVal = (sp.plate || '').trim();
+        const postVal = (sp.post || '').trim();
+        const vioVal = (sp.violation || '').trim();
+        if (!plateVal && (!vioVal || /field monitoring|terminal operations/i.test(vioVal))) continue;
+        const memName = sp.member || sp.memberName || '';
+        const key = `${sp.date}|${memName.toLowerCase()}|${plateVal.toUpperCase()}|${postVal.toUpperCase()}|${vioVal.toUpperCase()}`;
+        if (seenRowKeys.has(key)) continue;
+        const alreadyHasPlate = plateVal && rows.some(
+          x => x.date === sp.date && String(x.plate || '').toUpperCase() === plateVal.toUpperCase()
+        );
+        if (alreadyHasPlate) continue;
+        seenRowKeys.add(key);
+        rows.push({
+          date: sp.date,
+          time: '',
+          post: postVal,
+          violation: vioVal,
+          plate: plateVal,
+          driver: '',
+          ct: '',
+          remarks: 'Photo-documented apprehension',
+          member: memName,
+          team: spTeam
+        });
+      }
+    }
+
+    rows.sort((a, b) => (a.date + (a.time || '23:59')).localeCompare(b.date + (b.time || '23:59')));
 
     // summary counters
     const totals = {};
@@ -81,7 +146,7 @@ const Monthly = (() => {
     const narrative = [];
     U.sortBy(included, r => r.date).forEach(r => {
       if (r.narrative && r.narrative.trim()) {
-        narrative.push({ date: r.date, member: r.memberName, text: r.narrative.trim() });
+        narrative.push({ date: r.date, member: r.memberName, team: r.team, text: r.narrative.trim() });
       }
     });
 
@@ -95,11 +160,15 @@ const Monthly = (() => {
       .sort((a, b) => rosterOrder(a.id) - rosterOrder(b.id));
 
     const perMember = members.map(m => {
-      const mine = included.filter(r => r.memberId === m.id);
+      const mine = included.filter(r => r.memberId === m.id || String(r.memberName || '').toLowerCase() === String(m.name || '').toLowerCase());
+      const myPhotoRows = rows.filter(x => String(x.member || '').toLowerCase() === String(m.name || '').toLowerCase());
       return {
         ...m,
-        days: new Set(mine.map(r => r.date)).size,
-        entries: U.sum(mine, r => (r.rows || []).filter(x => x.violation || x.plate || x.remarks).length),
+        days: new Set([...mine.map(r => r.date), ...myPhotoRows.map(x => x.date)]).size,
+        entries: Math.max(
+          myPhotoRows.length,
+          U.sum(mine, r => (r.rows || []).filter(x => x.violation || x.plate || x.remarks).length)
+        ),
         totals: BP.TALLY_FIELDS.reduce((o, f) => (o[f.key] = U.sum(mine, r => U.num(r.tally?.[f.key])), o), {})
       };
     });
@@ -107,60 +176,68 @@ const Monthly = (() => {
     return {
       team, period,
       included: U.sortBy(included, r => r.date),
-      excludedCount: API.query({ from: period.from, to: period.to, team }).filter(r => ['draft', 'returned'].includes(r.status)).length,
+      excludedCount: matchingTeam.filter(r => ['draft', 'returned'].includes(r.status)).length,
       rows, totals, narrative, members, perMember,
       submissions: included.length,
-      activeDays: new Set(included.map(r => r.date)).size
+      activeDays: new Set([...included.map(r => r.date), ...rows.map(x => x.date)]).size
     };
   }
 
   /* ==================================================================
      PRINTABLE DOCUMENT
      ================================================================== */
-  const dshort = s => { const d = U.parseISO(s); return `${d.getDate()} ${U.MON3[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`; };
+  const dshort = s => {
+    if (!s) return '—';
+    const d = U.parseISO(s);
+    return `${d.getDate()} ${U.MON3[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`;
+  };
 
-  function photoSection(photos) {
+  function photoSection(photos, teamName = '') {
     if (!photos || !photos.length) return '';
-    const cell = p => `<td class="ph">
-        <img src="${p.thumb}" alt="">
-        <div class="phcap"><b>${U.esc(dshort(p.date))}</b> · ${U.esc(p.post || '—')}
-          ${p.plate ? ' · ' + U.esc(p.plate) : ''}<br>
-          <span class="phvio">${U.esc(p.violation || 'Documentation')}</span>
-          ${p.member ? `<br><span class="phmem">${U.esc(p.member)}</span>` : ''}
+    const cell = (p, idx) => `<td class="ph">
+        <div class="phbox"><img src="${p.thumb || p.full || p.dataUrl}" alt="Photo ${idx + 1}"></div>
+        <div class="phcap">
+          <div class="phtop">
+            <span><b>#${idx + 1} · ${U.esc(dshort(p.date))}</b> · <b>${U.esc(p.post || '—')}</b></span>
+            ${p.team ? `<span class="phteam phteam-${U.esc(String(p.team).toLowerCase())}">${U.esc(String(p.team).toUpperCase())}</span>` : ''}
+          </div>
+          <div>${p.plate ? `Plate: <b>${U.esc(p.plate)}</b> · ` : ''}<span class="phvio">${U.esc(p.violation || 'Field Documentation')}</span></div>
+          ${(p.member || p.memberName) ? `<div class="phmem">Enforcer: ${U.esc(p.member || p.memberName)}</div>` : ''}
         </div>
       </td>`;
     const rows = [];
     for (let i = 0; i < photos.length; i += 3) {
       const slice = photos.slice(i, i + 3);
-      while (slice.length < 3) slice.push(null);
-      rows.push(`<tr>${slice.map(p => p ? cell(p) : '<td class="ph empty"></td>').join('')}</tr>`);
+      const cells = slice.map((p, k) => cell(p, i + k));
+      while (cells.length < 3) cells.push('<td class="ph empty"></td>');
+      rows.push(`<tr class="phrow">${cells.join('')}</tr>`);
     }
-    return `<div class="pagebreak"></div>
-      <div class="sect">PHOTO DOCUMENTATION <span style="font-weight:normal;font-size:8pt">(${photos.length} photo${photos.length === 1 ? '' : 's'})</span></div>
-      <table class="phgrid">${rows.join('')}</table>`;
+    return `
+      <div class="sect" style="margin-top:10px">PHOTO DOCUMENTATION <span style="font-weight:normal;font-size:8pt">(${photos.length} field photo${photos.length === 1 ? '' : 's'}${teamName ? ' — ' + teamName : ''})</span></div>
+      <table class="phgrid"><tbody>${rows.join('')}</tbody></table>`;
   }
 
   function buildHTML(data, logos = {}, photos = []) {
     const o = BP.org;
-    const teamName = data.team === 'ALL' ? 'ALPHA &amp; ZULU' : data.team.toUpperCase();
-    const logoSrc = logos.logo || 'assets/bpgt-logo-128.png';
-    const shieldSrc = logos.shield || 'assets/tf-shield-256.png';
+    const teamName = data.team === 'ALL' ? 'ALPHA &amp; ZULU' : (String(data.team || '').toUpperCase() + ' TEAM');
+    const logoSrc = logos.logo || 'bpgt-logo-128.png';
+    const shieldSrc = logos.shield || 'tf-shield-256.png';
 
     const rowsHTML = data.rows.length
       ? data.rows.map(r => `<tr>
           <td class="c nowrap">${U.esc(dshort(r.date))}</td>
-          <td class="c">${U.esc(r.time)}</td>
-          <td class="c">${U.esc(r.post)}</td>
-          <td>${U.esc(r.violation)}</td>
-          <td class="c">${U.esc(r.plate)}</td>
-          <td>${U.esc(r.driver)}</td>
-          <td class="c">${U.esc(r.ct)}</td>
-          <td>${U.esc(r.remarks)}</td>
+          <td class="c">${U.esc(r.time || '—')}</td>
+          <td class="c">${U.esc(r.post || '—')}</td>
+          <td>${U.esc(r.violation || '—')}</td>
+          <td class="c"><b>${U.esc(r.plate || '—')}</b></td>
+          <td>${U.esc(r.driver || '—')}</td>
+          <td class="c">${U.esc(r.ct || '—')}</td>
+          <td>${U.esc(r.remarks || '')}</td>
         </tr>`).join('')
       : `<tr><td colspan="8" class="empty">No apprehension / activity entries were recorded for this period.</td></tr>`;
 
     const narrHTML = data.narrative.length
-      ? data.narrative.map(n => `<div class="nar"><b>${U.esc(dshort(n.date))} — ${U.esc(n.member)}:</b> ${U.esc(n.text)}</div>`).join('')
+      ? data.narrative.map(n => `<div class="nar"><b>${U.esc(dshort(n.date))} — ${U.esc(n.member)}${n.team ? ' (' + U.esc(n.team) + ')' : ''}:</b> ${U.esc(n.text)}</div>`).join('')
       : `<div class="nar muted">—</div>`;
 
     const cell = key => U.nf(data.totals[key] ?? 0);
@@ -196,7 +273,7 @@ const Monthly = (() => {
 
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<title>BPGT TF Monthly Summary — ${U.esc(data.period.name)} — ${U.esc(teamName)}</title>
+<title>BPGT TF Monthly Summary — ${U.esc(data.period.name)} — ${teamName}</title>
 <style>
   @page { size: A4 portrait; margin: 10mm 9mm 12mm 9mm; }
   * { box-sizing: border-box; }
@@ -226,7 +303,7 @@ const Monthly = (() => {
 
   /* ---------- section titles ---------- */
   .sect { font-family: Arial, Helvetica, sans-serif; font-weight: bold; font-size: 9.5pt; color: #0d2159;
-          border-bottom: 1px solid #0d2159; padding-bottom: 1px; margin: 9px 0 3px; letter-spacing: .4px; }
+          border-bottom: 1px solid #0d2159; padding-bottom: 1px; margin: 9px 0 4px; letter-spacing: .4px; }
 
   /* ---------- duty log ---------- */
   .log th { background: #17356f; color: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 7.4pt;
@@ -239,18 +316,19 @@ const Monthly = (() => {
   thead { display: table-header-group; }
 
   /* ---------- summary ---------- */
+  .sum-block { page-break-inside: avoid; break-inside: avoid; }
   .sum { margin-top: 2px; }
   .sum td { border: 1px solid #333; padding: 5px 6px; font-size: 8.6pt; }
   .sum .lbl { background: #dbe3f0; font-weight: bold; width: 20%; }
   .sum .val { width: 13.3%; text-align: right; font-weight: bold; }
 
   /* ---------- narrative ---------- */
-  .narbox { border: 1px solid #333; min-height: 185px; padding: 6px 8px; font-size: 8.6pt; }
+  .narbox { border: 1px solid #333; min-height: 60px; padding: 6px 8px; font-size: 8.6pt; }
   .narbox .nar { margin-bottom: 5px; text-align: justify; }
   .muted { color: #777; }
 
   /* ---------- signatures ---------- */
-  .sigs { margin-top: 16px; }
+  .sigs { margin-top: 16px; page-break-inside: avoid; break-inside: avoid; }
   .sigs td.sig { text-align: center; padding: 0 8px; vertical-align: bottom; width: 25%; }
   .sigline { border-bottom: 1px solid #000; margin: 0 4px 2px; height: 18px; }
   .signame { font-family: Arial, Helvetica, sans-serif; font-weight: bold; font-size: 8.4pt; }
@@ -259,13 +337,20 @@ const Monthly = (() => {
   .pagebreak { page-break-before: always; }
   .foot { margin-top: 10px; border-top: 1px solid #999; padding-top: 3px; font-size: 7pt; color: #555;
           font-family: Arial, Helvetica, sans-serif; display: flex; justify-content: space-between; }
-  .sigblock { page-break-inside: avoid; }
-  .phgrid td.ph { border: 1px solid #999; padding: 4px; width: 33.33%; vertical-align: top; }
-  .phgrid td.ph.empty { border: 1px dashed #ccc; }
-  .phgrid img { width: 100%; height: 150px; object-fit: cover; display: block; }
-  .phcap { font-size: 7.6pt; margin-top: 3px; line-height: 1.25; }
+  .sigblock { page-break-inside: avoid; break-inside: avoid; }
+  .phgrid { margin-top: 4px; }
+  .phgrid tr.phrow { page-break-inside: avoid; break-inside: avoid; }
+  .phgrid td.ph { border: 1px solid #999; padding: 4px; width: 33.33%; vertical-align: top; background: #fff; page-break-inside: avoid; break-inside: avoid; }
+  .phgrid td.ph.empty { border: 1px dashed #ccc; background: transparent; }
+  .phbox { width: 100%; height: 155px; background: #0f172a; overflow: hidden; border-radius: 2px; }
+  .phbox img { width: 100%; height: 155px; object-fit: contain; display: block; margin: 0 auto; }
+  .phcap { font-family: Arial, Helvetica, sans-serif; font-size: 7.4pt; margin-top: 4px; line-height: 1.3; color: #111; }
+  .phtop { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 2px; }
+  .phteam { display: inline-block; padding: 0.5px 4px; border-radius: 2px; font-size: 6.5pt; font-weight: bold; letter-spacing: .3px; }
+  .phteam-alpha { background: #dbeafe; color: #1e3a8a; }
+  .phteam-zulu { background: #fef3c7; color: #92400e; }
   .phvio { color: #8f2318; font-weight: bold; }
-  .phmem { color: #555; }
+  .phmem { color: #444; margin-top: 1px; }
 </style></head>
 <body>
 
@@ -301,6 +386,7 @@ const Monthly = (() => {
         &nbsp;&nbsp;|&nbsp;&nbsp; Submissions: <b>${data.submissions}</b>
         &nbsp;&nbsp;|&nbsp;&nbsp; Duty days covered: <b>${data.activeDays}</b>
         &nbsp;&nbsp;|&nbsp;&nbsp; Log entries: <b>${data.rows.length}</b>
+        &nbsp;&nbsp;|&nbsp;&nbsp; Photos: <b>${photos.length}</b>
       </td>
     </tr>
   </table>
@@ -315,19 +401,19 @@ const Monthly = (() => {
     <tbody>${rowsHTML}</tbody>
   </table>
 
-  <div class="pagebreak"></div>
+  <div class="sum-block">
+    <div class="sect">SUMMARY</div>
+    ${summaryHTML}
 
-  <div class="sect">SUMMARY</div>
-  ${summaryHTML}
+    <div class="sect">INCIDENTS / CONCERNS / RECOMMENDATIONS</div>
+    <div class="narbox">${narrHTML}</div>
+  </div>
 
-  <div class="sect">INCIDENTS / CONCERNS / RECOMMENDATIONS</div>
-  <div class="narbox">${narrHTML}</div>
-
-  ${photoSection(photos)}
+  ${photoSection(photos, teamName)}
 
   <div class="sigblock">
     <div class="sect" style="margin-top:18px">CONFORME / SIGNATORIES</div>
-    <table class="sigs"><tr>${memberSigs}</tr></table>
+    ${memberSigs}
     <table class="sigs official" style="margin-top:22px"><tr>${officialSigs}</tr></table>
   </div>
 

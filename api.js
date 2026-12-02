@@ -1277,6 +1277,9 @@ const API = {
     try { await API.refreshLeaves(); } catch (e) {}
     const res = await API.call('listReports', {});
     API.mergeReports(res.reports || []);
+    if (Array.isArray(res.photos) && typeof Photos !== 'undefined' && typeof Photos.ingestCloudPhotos === 'function') {
+      try { await Photos.ingestCloudPhotos(res.photos); } catch (e) {}
+    }
     const db = DB.load();
     db.settings.lastSync = new Date().toISOString();
     DB.save();
