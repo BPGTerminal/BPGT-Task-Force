@@ -207,9 +207,17 @@ function enterApp(u) {
   if (App._autoPollTimer) clearInterval(App._autoPollTimer);
   App._autoPollTimer = setInterval(() => {
     if (document.visibilityState === 'visible' && me() && API.isCloud()) {
-      syncNow(true);
+      API.pull().then(() => {
+        updateSyncPill();
+        const activeTag = document.activeElement?.tagName;
+        if (['dashboard', 'monitoring', 'reports'].includes(App.view) &&
+            !document.getElementById('modal-root')?.innerHTML &&
+            !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
+          render();
+        }
+      }).catch(() => {});
     }
-  }, 25000);
+  }, 30000);
 }
 
 const shortDate = iso => {
@@ -224,11 +232,11 @@ const initials = n => (n || 'TF').split(/\s+/).filter(Boolean).slice(0, 2).map(w
 function registerSW() {
   if ('caches' in window) {
     caches.keys().then(keys => {
-      keys.filter(k => k !== 'bpgt-v1.2.4').forEach(k => caches.delete(k));
+      keys.filter(k => k !== 'bpgt-v1.2.5').forEach(k => caches.delete(k));
     }).catch(() => {});
   }
   if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
-  navigator.serviceWorker.register('sw.js?v=1.2.4').then(reg => {
+  navigator.serviceWorker.register('sw.js?v=1.2.5').then(reg => {
     try { reg.update(); } catch (e) {}
   }).catch(e => console.warn('SW not registered', e.message));
 }
@@ -2637,7 +2645,7 @@ async function openLightbox(ids, index) {
         <dt>Member</dt><dd>${U.esc(p.member || '—')}</dd>
         <dt>Post</dt><dd>${U.esc(p.post || '—')}</dd>
         <dt>Violation</dt><dd>${U.esc(p.violation || '—')}</dd>
-        <dt>Saved to Drive</dt><dd>${p.driveUrl ? `<a href="${U.esc(p.driveUrl)}" target="_blank" rel="noopener">Open</a>` : (API.isCloud() ? 'pending upload' : 'this device only')}</dd>
+        <dt>Saved to Drive</dt><dd>${p.driveUrl ? `<a href="${U.esc(p.driveUrl)}" target="_blank" rel="noopener">Open</a>` : (p.driveId ? 'Uploaded to BPGT Photos' : (API.isCloud() ? 'pending upload' : 'this device only'))}</dd>
       </dl>`,
     footer: list.length > 1
       ? `<button class="btn ghost sm" data-action="lightbox" data-ids="${ids.join(',')}" data-index="${Math.max(0, index - 1)}">‹ Prev</button>

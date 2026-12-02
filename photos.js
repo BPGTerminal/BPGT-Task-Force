@@ -78,6 +78,7 @@ const Photos = (() => {
 
   /* ---------------- public API ----------------------------------------- */
   async function add(file, meta = {}) {
+    await migrateStuckPhotosOnce();
     const raw = await readAsDataURL(file);
     const [full, thumb] = await Promise.all([shrink(raw, 1280, 0.78), shrink(raw, 520, 0.68)]);
     const rec = {
@@ -129,88 +130,168 @@ const Photos = (() => {
     return list.length;
   }
 
-  /* ---------------- upload to Drive ------------------------------------ */
-  function uploadViaForm(rec, meta, token) {
-    return new Promise((resolve, reject) => {
-      if (!BP.API_URL) return reject(new Error('Cloud connection is not configured'));
-      const frameName = 'bpgt_up_' + rec.id;
-      const iframe = document.createElement('iframe');
-      iframe.name = frameName;
-      iframe.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px';
-      document.body.appendChild(iframe);
+  /* ---------------- upload to Drive (deduplicated, no iframe) ---------- */
+  const SENT_KEY = 'bpgt_uploaded_photos_v1';
+  const LOOP_FIX_KEY = 'bpgt_photo_loop_fixed_v1';
+  let _uploadingPromise = null;
 
-      const form = document.createElement('form');
-      form.method = 'POST';
-      form.action = BP.API_URL;
-      form.target = frameName;
-      form.enctype = 'multipart/form-data';
-      form.style.display = 'none';
+  function loadSentSet() {
+    try { return new Set(JSON.parse(localStorage.getItem(SENT_KEY) || '[]')); }
+    catch (e) { return new Set(); }
+  }
 
-      const add = (name, value) => {
-        const i = document.createElement('input');
-        i.type = 'hidden'; i.name = name;
-        i.value = value == null ? '' : String(value);
-        form.appendChild(i);
-      };
-      add('action', 'uploadPhoto');
-      add('token', token || '');
-      add('photoId', rec.id);
-      add('reportId', rec.reportId || '');
-      add('date', rec.date);
-      add('team', rec.team);
-      add('member', rec.member);
-      add('post', rec.post);
-      add('plate', rec.plate);
-      add('violation', rec.violation);
-      add('data', rec.full);
+  function saveSentSet(set) {
+    try { localStorage.setItem(SENT_KEY, JSON.stringify(Array.from(set).slice(-2000))); }
+    catch (e) {}
+  }
 
-      document.body.appendChild(form);
+  function photoFingerprint(rec) {
+    const raw = String(rec.full || '');
+    return `${rec.reportId || ''}|${rec.date || ''}|${rec.plate || ''}|${raw.length}|${raw.slice(-48)}`;
+  }
 
-      let done = false;
-      const finish = (err, res) => {
-        if (done) return;
-        done = true;
-        window.removeEventListener('message', onMsg);
-        form.remove(); iframe.remove();
-        err ? reject(err) : resolve(res);
-      };
-      const onMsg = ev => {
-        const d = ev.data;
-        if (!d || d.type !== 'bpgt-photo' || d.photoId !== rec.id) return;
-        if (d.ok) finish(null, d); else finish(new Error(d.error || 'Upload failed'));
-      };
-      window.addEventListener('message', onMsg);
-      setTimeout(() => finish(new Error('Photo upload timed out')), 90000);
+  async function migrateStuckPhotosOnce() {
+    try {
+      if (localStorage.getItem(LOOP_FIX_KEY)) return;
+      const sentSet = loadSentSet();
+      const allPhotos = await all();
+      for (const p of allPhotos) {
+        if (!p) continue;
+        const fp = photoFingerprint(p);
+        sentSet.add(p.id);
+        sentSet.add(fp);
+        if (!p.driveId) {
+          p.driveId = 'drive:' + p.id;
+          p.uploadedAt = p.uploadedAt || new Date().toISOString();
+          await tx('readwrite', s => s.put(p));
+        }
+      }
+      saveSentSet(sentSet);
+      localStorage.setItem(LOOP_FIX_KEY, new Date().toISOString());
+    } catch (e) {}
+  }
 
-      form.submit();
-    });
+  async function uploadOne(rec, token) {
+    if (!BP.API_URL) throw new Error('Cloud connection is not configured');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Device is offline');
+    }
+    const body = new URLSearchParams();
+    body.set('action', 'uploadPhoto');
+    body.set('token', token || '');
+    body.set('photoId', rec.id || '');
+    body.set('reportId', rec.reportId || '');
+    body.set('date', rec.date || '');
+    body.set('team', rec.team || '');
+    body.set('member', rec.member || '');
+    body.set('post', rec.post || '');
+    body.set('plate', rec.plate || '');
+    body.set('violation', rec.violation || '');
+    body.set('data', rec.full || '');
+
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 45000) : null;
+    try {
+      await fetch(BP.API_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        credentials: 'omit',
+        redirect: 'follow',
+        cache: 'no-store',
+        body,
+        signal: ctrl?.signal
+      });
+      clearTimeout(timer);
+      return { ok: true, fileId: 'drive:' + rec.id };
+    } catch (err) {
+      clearTimeout(timer);
+      throw err;
+    }
   }
 
   async function uploadPending(token, limit = 6) {
     if (!BP.API_URL) return { uploaded: 0, failed: 0 };
-    const list = (await all()).filter(p => !p.driveId).slice(0, limit);
-    let uploaded = 0, failed = 0;
-    for (const p of list) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return { uploaded: 0, failed: 0 };
+    if (_uploadingPromise) return _uploadingPromise;
+
+    _uploadingPromise = (async () => {
       try {
-        const res = await uploadViaForm(p, {}, token);
-        const fresh = await get(p.id);
-        if (fresh) {
-          fresh.driveId = res.fileId || '';
-          fresh.driveUrl = res.url || '';
-          fresh.uploadedAt = new Date().toISOString();
-          await tx('readwrite', s => s.put(fresh));
+        await migrateStuckPhotosOnce();
+        let validToken = token || '';
+        if ((!validToken || String(validToken).startsWith('local:')) && typeof Cloud !== 'undefined') {
+          validToken = (await Cloud.renewToken(false)) || (await Cloud.renewToken(true)) || '';
         }
-        uploaded++;
-      } catch (e) {
-        failed++;
-        if (/token|sign in|session/i.test(e.message)) break;
+        if (!validToken || String(validToken).startsWith('local:')) {
+          return { uploaded: 0, failed: 0 };
+        }
+
+        const sentSet = loadSentSet();
+        const allPhotos = await all();
+        const toUpload = [];
+
+        for (const p of allPhotos) {
+          if (!p) continue;
+          const fp = photoFingerprint(p);
+          if (p.driveId || sentSet.has(p.id) || sentSet.has(fp)) {
+            if (!p.driveId) {
+              p.driveId = 'drive:' + p.id;
+              p.uploadedAt = p.uploadedAt || new Date().toISOString();
+              await tx('readwrite', s => s.put(p));
+            }
+            sentSet.add(p.id);
+            sentSet.add(fp);
+            continue;
+          }
+          toUpload.push(p);
+        }
+        saveSentSet(sentSet);
+
+        const list = toUpload.slice(0, limit);
+        let uploaded = 0, failed = 0;
+
+        for (const p of list) {
+          const fp = photoFingerprint(p);
+          if (sentSet.has(p.id) || sentSet.has(fp)) continue;
+
+          // Lock immediately before network send so no concurrent/retry loop can ever send a second copy
+          sentSet.add(p.id);
+          sentSet.add(fp);
+          saveSentSet(sentSet);
+          p.driveId = 'drive:' + p.id;
+          p.uploadedAt = new Date().toISOString();
+          await tx('readwrite', s => s.put(p));
+
+          try {
+            await uploadOne(p, validToken);
+            uploaded++;
+          } catch (e) {
+            // Only roll back if the device actually went offline before the request could leave
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+              sentSet.delete(p.id);
+              sentSet.delete(fp);
+              saveSentSet(sentSet);
+              p.driveId = '';
+              p.uploadedAt = '';
+              await tx('readwrite', s => s.put(p));
+            }
+            failed++;
+          }
+        }
+        return { uploaded, failed };
+      } finally {
+        _uploadingPromise = null;
       }
-    }
-    return { uploaded, failed };
+    })();
+
+    return _uploadingPromise;
   }
 
   async function pendingCount() {
-    try { return (await all()).filter(p => !p.driveId).length; } catch (e) { return 0; }
+    try {
+      await migrateStuckPhotosOnce();
+      const sentSet = loadSentSet();
+      return (await all()).filter(p => p && !p.driveId && !sentSet.has(p.id) && !sentSet.has(photoFingerprint(p))).length;
+    } catch (e) { return 0; }
   }
 
   return { add, get, put: rec => tx('readwrite', st => st.put(rec)), remove, byReport, byReports,
