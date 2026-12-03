@@ -250,6 +250,15 @@ label.lbl{display:block;font-size:11px;font-weight:800;letter-spacing:.5px;text-
   padding:7px 12px;font-size:12.5px;font-weight:700;cursor:pointer;transition:all .15s}
 .need-chip:hover{border-color:var(--navy-700);color:var(--navy-700)}
 .need-chip.on{background:var(--navy);border-color:var(--navy);color:#fff}
+.warn-check{margin-top:7px;font-size:12.5px;line-height:1.4;border-radius:9px;padding:8px 10px;display:none}
+.warn-check.show{display:block}
+.warn-check.hit{background:#fdf3e2;border:1.5px solid #f0dcb8;color:#7a4a00}
+.warn-check.clear{background:#e6f6ef;border:1.5px solid #bfe6d6;color:#0d5c40}
+.warn-row{display:flex;gap:10px;align-items:flex-start;padding:11px 0;border-bottom:1px solid #f0f3f9}
+.warn-row:last-child{border-bottom:0}
+.warn-plate{font-weight:800;font-size:16px;letter-spacing:.5px;color:var(--navy);white-space:nowrap}
+.warn-meta{flex:1;min-width:0}
+.warn-meta .small{margin-top:1px}
 .tally-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(min-width:760px){ .tally-grid{grid-template-columns:repeat(3,1fr)} }
 .tally-grid .t label{font-size:11px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:#59668a;display:block;margin-bottom:4px}

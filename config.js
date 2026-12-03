@@ -5,7 +5,7 @@
 
 const BP = {
   APP_NAME: 'BPGT TF Reports',
-  APP_VERSION: '1.3.0',
+  APP_VERSION: '1.4.0',
 
   /* ---------------------------------------------------------------------
      1. ORGANISATION HEADER  (used on screen + on the printable report)
@@ -171,10 +171,10 @@ BP.TALLY_FIELDS = [
 
 /* Which screens each role can open -------------------------------------- */
 BP.NAV = {
-  member:     ['dashboard', 'encode', 'notices', 'duty', 'reports', 'monthly'],
-  leader:     ['dashboard', 'monitoring', 'notices', 'duty', 'reports', 'monthly'],
-  supervisor: ['dashboard', 'monitoring', 'notices', 'duty', 'reports', 'monthly', 'users'],
-  admin:      ['dashboard', 'monitoring', 'notices', 'duty', 'reports', 'monthly', 'users', 'settings']
+  member:     ['dashboard', 'encode', 'warnings', 'notices', 'duty', 'reports', 'monthly'],
+  leader:     ['dashboard', 'monitoring', 'warnings', 'notices', 'duty', 'reports', 'monthly'],
+  supervisor: ['dashboard', 'monitoring', 'warnings', 'notices', 'duty', 'reports', 'monthly', 'users'],
+  admin:      ['dashboard', 'monitoring', 'warnings', 'notices', 'duty', 'reports', 'monthly', 'users', 'settings']
 };
 
 /* ---------------------------------------------------------------------- */

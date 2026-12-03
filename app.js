@@ -210,7 +210,7 @@ function enterApp(u) {
       API.pull().then(() => {
         updateSyncPill();
         const activeTag = document.activeElement?.tagName;
-        if (['dashboard', 'monitoring', 'reports'].includes(App.view) &&
+        if (['dashboard', 'monitoring', 'reports', 'warnings'].includes(App.view) &&
             !document.getElementById('modal-root')?.innerHTML &&
             !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
           render();
@@ -232,11 +232,11 @@ const initials = n => (n || 'TF').split(/\s+/).filter(Boolean).slice(0, 2).map(w
 function registerSW() {
   if ('caches' in window) {
     caches.keys().then(keys => {
-      keys.filter(k => k !== 'bpgt-v1.3.0').forEach(k => caches.delete(k));
+      keys.filter(k => k !== 'bpgt-v1.4.0').forEach(k => caches.delete(k));
     }).catch(() => {});
   }
   if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
-  navigator.serviceWorker.register('sw.js?v=1.3.0').then(reg => {
+  navigator.serviceWorker.register('sw.js?v=1.4.0').then(reg => {
     try { reg.update(); } catch (e) {}
   }).catch(e => console.warn('SW not registered', e.message));
 }
@@ -252,11 +252,11 @@ function go(view, params = {}) {
   if (location.hash !== '#/' + view) history.replaceState(null, '', '#/' + view);
   render();
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  if (API.isCloud() && ['dashboard', 'monitoring', 'reports', 'monthly', 'users'].includes(view)) {
+  if (API.isCloud() && ['dashboard', 'monitoring', 'reports', 'monthly', 'users', 'warnings', 'encode'].includes(view)) {
     (view === 'users' ? API.refreshLeaves().then(() => API.refreshUsers()) : API.pull()).then(() => {
       updateSyncPill();
       const activeTag = document.activeElement?.tagName;
-      if (['dashboard', 'monitoring', 'reports', 'monthly', 'users'].includes(App.view) &&
+      if (['dashboard', 'monitoring', 'reports', 'monthly', 'users', 'warnings'].includes(App.view) &&
           !document.getElementById('modal-root')?.innerHTML &&
           !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
         render();
@@ -277,7 +277,8 @@ function render() {
     users: viewUsers,
     settings: viewSettings,
     notices: viewNotices,
-    duty: viewDuty
+    duty: viewDuty,
+    warnings: viewWarnings
   }[App.view] || viewDashboard;
   document.getElementById('view').innerHTML = v();
   bindView();
@@ -291,6 +292,7 @@ const NAV_LABELS = {
   reports:    ['Reports', 'list'],
   monthly:    ['Monthly summary', 'chart'],
   notices:    ['Notices', 'bell'],
+  warnings:   ['Warned vehicles', 'eye'],
   duty:       ['Duty &amp; leave', 'calendar'],
   users:      ['Accounts', 'users'],
   settings:   ['Settings', 'gear']
@@ -351,7 +353,7 @@ function bindView() {
   const specific = {
     dashboard: bindDashboard, encode: bindEncode, monitoring: bindMonitoring,
     reports: bindReports, monthly: bindMonthly, users: bindUsers, settings: bindSettings,
-    notices: bindNotices, duty: bindDuty
+    notices: bindNotices, duty: bindDuty, warnings: bindWarnings
   }[App.view];
   if (specific) specific(root);
 }
@@ -524,6 +526,8 @@ function viewDashboard() {
       : kpi('My reports', U.nf(mine.length), 'this period')}
   </div>
 
+  ${watchlistCardHTML()}
+
   ${statsHTML(isMember() ? mine : all)}
 
   ${canMonitor() ? `
@@ -566,7 +570,64 @@ function viewDashboard() {
     <div class="btn-row" style="margin-top:9px"><button class="btn sm primary" data-action="install">Install app</button></div></div></div>` : ''}
   `;
 }
-function bindDashboard() {}
+function bindDashboard(root) {
+  const inp = root.querySelector('#dash-warn-q');
+  if (!inp) return;
+  inp.addEventListener('input', () => {
+    const q = API.normalizePlate(inp.value);
+    const box = root.querySelector('#dash-warn-result');
+    const rows = root.querySelectorAll('#dash-warn-list .warn-row');
+    rows.forEach(r => {
+      r.style.display = (!q || r.dataset.plate.includes(q)) ? '' : 'none';
+    });
+    if (box) {
+      if (!q) { box.className = 'warn-check'; box.textContent = ''; }
+      else {
+        const hits = API.findWarningsByPlate(inp.value);
+        if (hits.length) {
+          box.className = 'warn-check hit show';
+          box.innerHTML = `⚠️ <b>${U.esc(hits.length)} previous warning${hits.length > 1 ? 's' : ''}</b> — ` +
+            hits.map(h => `${U.esc(shortDate(h.date))}${h.post ? ' · ' + U.esc(h.post) : ''} by ${U.esc(h.memberName || '')}${h.reason ? ' — ' + U.esc(h.reason) : ''}`).join('<br>');
+        } else {
+          box.className = 'warn-check clear show';
+          box.textContent = 'No previous warning for this plate.';
+        }
+      }
+    }
+  });
+}
+
+/* Warned-vehicles watchlist card for the dashboard (ready every morning) */
+function watchlistCardHTML(limit = 8) {
+  const list = API.warnings();
+  const shown = list.slice(0, limit);
+  return `
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:9px;flex-wrap:wrap">
+      <div><h3>⚑ Warned vehicles — check before apprehending</h3>
+      <p class="hint" style="margin:0 0 8px">Shuttle vans / vehicles given an initial warning. If apprehended again, issue a citation ticket. ${list.length} on the list.</p></div>
+      <div class="btn-row">
+        <button class="btn primary sm" data-action="add-warning">${icon('plus')} Add warning</button>
+        <button class="btn ghost sm" data-nav="warnings">Open watchlist</button>
+      </div>
+    </div>
+    <input class="input" id="dash-warn-q" placeholder="Check a plate… e.g. VAB 1583" autocapitalize="characters" style="margin-bottom:8px">
+    <div id="dash-warn-result" class="warn-check"></div>
+    <div id="dash-warn-list">
+    ${shown.length ? shown.map(w => `
+      <div class="warn-row" data-plate="${U.esc(API.normalizePlate(w.plate))}">
+        <div class="warn-plate">${U.esc(w.plate)}</div>
+        <div class="warn-meta">
+          <div style="font-size:13.5px;font-weight:600">${U.esc(w.driver || '—')}</div>
+          <div class="small">${U.esc(shortDate(w.date))}${w.post ? ' · ' + U.esc(w.post) : ''} · Warned by ${U.esc(w.memberName || '')}${w.reason ? ' — ' + U.esc(w.reason) : ''}</div>
+        </div>
+        <span class="badge warn">Warned</span>
+      </div>`).join('')
+    : `<p class="hint" style="margin:0">No warned vehicles yet. When you give a shuttle van an initial warning, add it here so everyone can double-check before issuing a ticket.</p>`}
+    </div>
+    ${list.length > limit ? `<div style="text-align:center;margin-top:10px"><button class="btn ghost sm" data-nav="warnings">See all ${list.length} warned vehicles</button></div>` : ''}
+  </div>`;
+}
 
 /* ================================================================ encode = */
 function blankRow() {
@@ -767,8 +828,25 @@ function viewEncode() {
   </div>`;
 }
 
+function plateWarnStatusHTML(plate) {
+  const hits = API.findWarningsByPlate(plate);
+  if (hits.length) {
+    return {
+      cls: 'warn-check hit show',
+      html: `⚠️ <b>Previously warned</b> — ` +
+        hits.map(h => `${U.esc(shortDate(h.date))}${h.post ? ' · ' + U.esc(h.post) : ''} by ${U.esc(h.memberName || '')}${h.reason ? ' — ' + U.esc(h.reason) : ''}`).join('<br>') +
+        `<br>If violating again, <b>issue a citation ticket</b>.`
+    };
+  }
+  if (API.normalizePlate(plate).length >= 4) {
+    return { cls: 'warn-check clear show', html: 'No previous warning for this plate.' };
+  }
+  return { cls: 'warn-check', html: '' };
+}
+
 function rowHTML(r, i) {
   const isEdit = Boolean(App.draft?._editMode);
+  const pw = plateWarnStatusHTML(r.plate);
   return `<div class="log-row" data-row="${i}">
     <div class="rhead"><b>${isEdit ? 'Entry' : 'New entry'} ${i + 1}</b><button type="button" class="del" data-action="del-row" data-idx="${i}">Remove</button></div>
     <div class="g">
@@ -780,7 +858,10 @@ function rowHTML(r, i) {
         </select>
       </div>
       ${r.post === 'OTHERS' ? `<div class="full"><label class="lbl">Post name</label><input class="input" data-row="${i}" data-field="postOther" value="${U.esc(r.postOther)}" placeholder="Specify post"></div>` : ''}
-      <div><label class="lbl">Plate number</label><input class="input" data-row="${i}" data-field="plate" value="${U.esc(r.plate)}" placeholder="ABC 1234" autocapitalize="characters"></div>
+      <div><label class="lbl">Plate number</label><input class="input" data-row="${i}" data-field="plate" value="${U.esc(r.plate)}" placeholder="ABC 1234" autocapitalize="characters">
+        <div class="${pw.cls}" data-warn-check="${i}">${pw.html}</div>
+        <button type="button" class="btn ghost sm" style="margin-top:6px" data-action="warn-row" data-idx="${i}">⚑ Warn this vehicle (initial warning)</button>
+      </div>
       <div class="full"><label class="lbl" for="violation-pick-${i}">Type of violation</label>
         <select class="input" id="violation-pick-${i}" data-violation-pick="${i}">
           <option value="">Select a violation, or type below</option>
@@ -831,7 +912,18 @@ function bindEncode(root) {
   root.oninput = e => {
     const d = App.draft;
     if (!d) return;
-    if (e.target.dataset.field) syncField(e.target);
+    if (e.target.dataset.field) {
+      syncField(e.target);
+      if (e.target.dataset.field === 'plate') {
+        const idx = +e.target.dataset.row;
+        const box = root.querySelector(`[data-warn-check="${idx}"]`);
+        if (box) {
+          const pw = plateWarnStatusHTML(e.target.value);
+          box.className = pw.cls;
+          box.innerHTML = pw.html;
+        }
+      }
+    }
     else if (e.target.dataset.tally) d.tally[e.target.dataset.tally] = e.target.value === '' ? '' : U.num(e.target.value);
     else if (e.target.id === 'f-narrative') d.narrative = e.target.value;
     else if (e.target.id === 'f-needs') {
@@ -845,7 +937,16 @@ function bindEncode(root) {
 
   root.onclick = e => {
     const chip = e.target.closest('.need-chip');
-    if (!chip || !App.draft) return;
+    if (!chip || !App.draft) {
+      // fall through to the shared nav/action delegation (bindView)
+      const nav = e.target.closest('[data-nav]');
+      if (nav) return go(nav.dataset.nav);
+      const act = e.target.closest('[data-action]');
+      if (act) return handleAction(act.dataset.action, act.dataset, act, e);
+      const rep = e.target.closest('[data-report]');
+      if (rep) return openReport(rep.dataset.report);
+      return;
+    }
     e.preventDefault();
     const pick = chip.dataset.need;
     const ta = root.querySelector('#f-needs');
@@ -1739,6 +1840,38 @@ async function handleAction(action, data, el, ev) {
       return;
     }
 
+    /* --- warned-vehicles watchlist -------------------------------------- */
+    case 'add-warning': return openWarningModal({});
+    case 'warn-row': {
+      const idx = +data.idx;
+      const row = App.draft?.rows?.[idx] || {};
+      return openWarningModal({
+        date: App.draft?.date || U.today(),
+        plate: row.plate || '',
+        driver: row.driver || '',
+        post: row.post || '',
+        reason: row.violation ? `${row.violation} — initial warning, next time citation ticket` : 'Initial warning — next time citation ticket'
+      });
+    }
+    case 'save-warning': {
+      const plate = document.getElementById('w-plate').value.trim();
+      if (!plate) return U.toast('Plate number is required', 'err');
+      await API.saveWarning({
+        date: document.getElementById('w-date').value || U.today(),
+        post: document.getElementById('w-post').value,
+        plate, driver: document.getElementById('w-driver').value.trim(),
+        reason: document.getElementById('w-reason').value.trim(),
+        note: document.getElementById('w-note').value.trim()
+      });
+      closeModal(); render(); U.toast('Vehicle added to watchlist', 'ok');
+      return;
+    }
+    case 'del-warning': {
+      if (!confirm('Remove this vehicle from the watchlist?')) return;
+      await API.deleteWarning(data.id); render(); U.toast('Removed from watchlist', 'ok');
+      return;
+    }
+
     /* --- duty & leave --------------------------------------------------- */
     case 'duty-tab': App.dutyTab = data.tab; return render();
     case 'duty-week': {
@@ -2403,6 +2536,90 @@ function statsHTML(reports) {
 /* =========================================================================
    NOTICES / DIRECTIVES
    ========================================================================= */
+/* ================================================== warned vehicles = */
+function viewWarnings() {
+  const list = API.warnings();
+  return `
+  <div class="view-head">
+    <div><h2>Warned vehicles</h2><p>Shuttle vans / vehicles given an initial warning — if apprehended again, issue a citation ticket. Check this list every morning and whenever you encode an apprehension.</p></div>
+    <div class="btn-row">
+      <button class="btn primary sm" data-action="add-warning">${icon('plus')} Add warning</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <input class="input" id="warn-q" placeholder="Search plate or driver… e.g. VAB 1583" autocapitalize="characters">
+    <div id="warn-result" class="warn-check" style="margin-top:8px"></div>
+    <div id="warn-list" style="margin-top:6px">
+    ${list.length ? list.map(w => `
+      <div class="warn-row" data-plate="${U.esc(API.normalizePlate(w.plate))}" data-search="${U.esc((w.plate + ' ' + (w.driver || '')).toLowerCase())}">
+        <div class="warn-plate">${U.esc(w.plate)}</div>
+        <div class="warn-meta">
+          <div style="font-size:13.5px;font-weight:600">${U.esc(w.driver || '—')}</div>
+          <div class="small">${U.esc(shortDate(w.date))}${w.post ? ' · ' + U.esc(w.post) : ''} · Warned by ${U.esc(w.memberName || '')}</div>
+          ${w.reason ? `<div style="font-size:13px;margin-top:2px">${U.esc(w.reason)}</div>` : ''}
+          ${w.note ? `<div class="small" style="margin-top:2px">${U.esc(w.note)}</div>` : ''}
+        </div>
+        <div class="btn-row" style="flex-shrink:0">
+          <span class="badge warn">Warned</span>
+          <button class="btn sm ghost" data-action="del-warning" data-id="${U.esc(w.id)}">Clear</button>
+        </div>
+      </div>`).join('')
+    : emptyState('No warned vehicles yet', 'When you give a shuttle van an initial warning, add its plate/driver here so the whole team can double-check before issuing a ticket.')}
+    </div>
+    ${list.length ? `<p class="hint" style="margin-top:10px">“Clear” removes the vehicle from the list (e.g. after a citation ticket has been issued). ${list.length} vehicle${list.length === 1 ? '' : 's'} on the list.</p>` : ''}
+  </div>`;
+}
+
+function bindWarnings(root) {
+  const inp = root.querySelector('#warn-q');
+  if (!inp) return;
+  inp.addEventListener('input', () => {
+    const q = inp.value.trim().toLowerCase();
+    const qPlate = API.normalizePlate(inp.value);
+    const box = root.querySelector('#warn-result');
+    root.querySelectorAll('#warn-list .warn-row').forEach(r => {
+      const match = !q || r.dataset.search.includes(q) || (qPlate && r.dataset.plate.includes(qPlate));
+      r.style.display = match ? '' : 'none';
+    });
+    if (box) {
+      if (!q) { box.className = 'warn-check'; box.textContent = ''; return; }
+      const hits = API.findWarningsByPlate(inp.value);
+      if (hits.length) {
+        box.className = 'warn-check hit show';
+        box.innerHTML = `⚠️ <b>${U.esc(hits.length)} previous warning${hits.length > 1 ? 's' : ''}</b> — ` +
+          hits.map(h => `${U.esc(shortDate(h.date))}${h.post ? ' · ' + U.esc(h.post) : ''} by ${U.esc(h.memberName || '')}${h.reason ? ' — ' + U.esc(h.reason) : ''}`).join('<br>');
+      } else {
+        box.className = 'warn-check clear show';
+        box.textContent = 'No previous warning for this plate.';
+      }
+    }
+  });
+}
+
+function warningFormHTML(w = {}) {
+  return `<div class="form-grid form-2">
+    <div><label class="lbl">Date warned</label><input class="input" type="date" id="w-date" value="${U.esc(w.date || U.today())}"></div>
+    <div><label class="lbl">Post</label><select class="input" id="w-post">
+      ${BP.POSTS.map(p => `<option ${w.post === p ? 'selected' : ''}>${p}</option>`).join('')}
+    </select></div>
+    <div><label class="lbl">Plate number *</label><input class="input" id="w-plate" value="${U.esc(w.plate || '')}" placeholder="VAB 1583" autocapitalize="characters"></div>
+    <div><label class="lbl">Driver name</label><input class="input" id="w-driver" value="${U.esc(w.driver || '')}" placeholder="Full name"></div>
+    <div class="full"><label class="lbl">Reason for warning</label><input class="input" id="w-reason" value="${U.esc(w.reason || '')}" placeholder="e.g. Loading in no-loading area — 1st warning, next time CT"></div>
+    <div class="full"><label class="lbl">Note (optional)</label><input class="input" id="w-note" value="${U.esc(w.note || '')}" placeholder="Vehicle type, route, other details…"></div>
+  </div>
+  <p class="hint" style="margin-top:10px">This vehicle goes on the watchlist for the whole team. If it is apprehended again, issue a citation ticket.</p>`;
+}
+
+function openWarningModal(prefill = {}) {
+  openModal({
+    title: 'Add warned vehicle',
+    body: warningFormHTML(prefill),
+    footer: `<button class="btn ghost" data-action="close-modal">Cancel</button>
+             <button class="btn primary" data-action="save-warning">Save warning</button>`
+  });
+}
+
 function viewNotices() {
   const list = API.notices();
   const admin = isAdmin();

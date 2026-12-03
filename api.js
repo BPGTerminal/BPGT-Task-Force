@@ -27,7 +27,7 @@ const DB = (() => {
   function blank() {
     return {
       users: [], reports: [], audit: [],
-      notices: [], schedules: [], leaves: [], outbox: [],
+      notices: [], schedules: [], leaves: [], warnings: [], outbox: [],
       session: null,
       settings: { apiUrl: BP.API_URL || '', lastSync: null, seeded: false, autoPdfSeen: {} }
     };
@@ -38,7 +38,7 @@ const DB = (() => {
     try { db = JSON.parse(localStorage.getItem(KEY)) || blank(); }
     catch (e) { db = blank(); }
     db.settings = Object.assign(blank().settings, db.settings || {});
-    ['notices', 'schedules', 'leaves', 'outbox', 'audit', 'reports', 'users'].forEach(k => {
+    ['notices', 'schedules', 'leaves', 'warnings', 'outbox', 'audit', 'reports', 'users'].forEach(k => {
       if (!Array.isArray(db[k])) db[k] = [];
     });
     return db;
@@ -1000,6 +1000,14 @@ const API = {
         if (ex) Object.assign(ex, l); else db.leaves.unshift(l);
       });
     }
+    if (dir.warnings && typeof dir.warnings === 'object') {
+      Object.values(dir.warnings).forEach(w => {
+        if (!w || !w.id) return;
+        if (w._deleted) { db.warnings = db.warnings.filter(x => x.id !== w.id); return; }
+        const ex = db.warnings.find(x => x.id === w.id);
+        if (ex) Object.assign(ex, w); else db.warnings.unshift(w);
+      });
+    }
   },
 
   async pushCloudDirectory(mutator) {
@@ -1313,6 +1321,7 @@ const API = {
   async pull() {
     if (!API.isCloud()) return { pulled: 0 };
     try { await API.refreshLeaves(); } catch (e) {}
+    try { await API.refreshWarnings(); } catch (e) {}
     const res = await API.call('listReports', {});
     API.mergeReports(res.reports || []);
     if (Array.isArray(res.photos) && typeof Photos !== 'undefined' && typeof Photos.ingestCloudPhotos === 'function') {
@@ -1336,6 +1345,7 @@ const API = {
     try {
       await API.refreshNotices();
       await API.refreshLeaves();
+      await API.refreshWarnings();
       const p = Monthly.currentPeriod();
       await API.refreshSchedule(p.from, p.to);
     } catch (e) {}
@@ -1490,7 +1500,8 @@ const API = {
               reports: { ...(cur.reports || {}), ...(parsed.reports || {}) },
               notices: { ...(cur.notices || {}), ...(parsed.notices || {}) },
               schedules: { ...(cur.schedules || {}), ...(parsed.schedules || {}) },
-              leaves: { ...(cur.leaves || {}), ...(parsed.leaves || {}) }
+              leaves: { ...(cur.leaves || {}), ...(parsed.leaves || {}) },
+              warnings: { ...(cur.warnings || {}), ...(parsed.warnings || {}) }
             };
             API.applyCloudDirectory(db);
           }
@@ -1531,6 +1542,59 @@ const API = {
     return API.pushAux('setLeaveStatus', { id, status, note }, () => ({ ok: true }));
   },
 
+  /* ================= warned-vehicles watchlist ======================= */
+  warnings() {
+    return DB.load().warnings
+      .filter(w => w && w.id && w.plate)
+      .slice()
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) ||
+                      String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  },
+
+  async refreshWarnings() {
+    if (!API.isCloud()) return API.warnings();
+    try { API.mergeCollection('warnings', (await API.call('listWarnings', {})).warnings); }
+    catch (e) {}
+    return API.warnings();
+  },
+
+  async saveWarning(warning) {
+    const db = DB.load();
+    const w = U.clone(warning);
+    if (!w.id) {
+      w.id = U.uid('w');
+      w.createdAt = new Date().toISOString();
+      w.memberId = API.currentUser()?.id;
+      w.memberName = API.currentUser()?.name;
+      db.warnings.unshift(w);
+    } else {
+      const ex = db.warnings.find(x => x.id === w.id);
+      if (ex) Object.assign(ex, w); else db.warnings.unshift(w);
+    }
+    DB.save();
+    return API.pushAux('saveWarning', { warning: w }, () => {
+      const ex = db.warnings.find(x => x.id === w.id);
+      return ex || w;
+    });
+  },
+
+  async deleteWarning(id) {
+    const db = DB.load();
+    db.warnings = db.warnings.filter(x => x.id !== id);
+    DB.save();
+    return API.pushAux('deleteWarning', { id }, () => ({ ok: true }));
+  },
+
+  normalizePlate(plate) {
+    return String(plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  },
+
+  findWarningsByPlate(plate) {
+    const key = API.normalizePlate(plate);
+    if (!key) return [];
+    return API.warnings().filter(w => API.normalizePlate(w.plate) === key);
+  },
+
   /* ================= generic helpers (outbox) ======================== */
   mergeCollection(key, incoming, idField = 'id') {
     if (!Array.isArray(incoming)) return;
@@ -1568,6 +1632,12 @@ const API = {
           } else if (action === 'deleteSlot' && payload?.id) {
             dir.schedules = dir.schedules || {};
             dir.schedules[payload.id] = { id: payload.id, _deleted: true };
+          } else if (action === 'saveWarning' && payload?.warning?.id) {
+            dir.warnings = dir.warnings || {};
+            dir.warnings[payload.warning.id] = payload.warning;
+          } else if (action === 'deleteWarning' && payload?.id) {
+            dir.warnings = dir.warnings || {};
+            dir.warnings[payload.id] = { id: payload.id, _deleted: true };
           } else if (action === 'setLeaveStatus' && payload?.id) {
             const lv = DB.load().leaves.find(x => x.id === payload.id);
             if (lv) {
