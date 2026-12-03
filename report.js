@@ -99,7 +99,8 @@ const Monthly = (() => {
           ct: x.ct || '',
           remarks: x.remarks || '',
           member: r.memberName,
-          team: r.team
+          team: r.team,
+          needs: r.needs || ''
         });
       });
     });
@@ -157,6 +158,14 @@ const Monthly = (() => {
       }
     });
 
+    // field needs / requests (sun / rain gear, water, shade, etc.)
+    const needs = [];
+    U.sortBy(included, r => r.date).forEach(r => {
+      if (r.needs && r.needs.trim()) {
+        needs.push({ date: r.date, member: r.memberName, team: r.team, text: r.needs.trim() });
+      }
+    });
+
     // keep the official roster order (same order as the signature blocks of the form)
     const rosterOrder = id => {
       const i = BP.users.findIndex(x => x.id === id);
@@ -184,7 +193,7 @@ const Monthly = (() => {
       team: effTeam, period, unified,
       included: U.sortBy(included, r => r.date),
       excludedCount: matchingTeam.filter(r => ['draft', 'returned'].includes(r.status)).length,
-      rows, totals, narrative, members, perMember,
+      rows, totals, narrative, needs, members, perMember,
       submissions: included.length,
       activeDays: new Set([...included.map(r => r.date), ...rows.map(x => x.date)]).size
     };
@@ -249,6 +258,10 @@ const Monthly = (() => {
     const narrHTML = data.narrative.length
       ? data.narrative.map(n => `<div class="nar"><b>${U.esc(dshort(n.date))} — ${U.esc(n.member)}${(!unified && n.team) ? ' (' + U.esc(n.team) + ')' : ''}:</b> ${U.esc(n.text)}</div>`).join('')
       : `<div class="nar muted">—</div>`;
+
+    const needsHTML = (data.needs && data.needs.length)
+      ? data.needs.map(n => `<div class="nar"><b>${U.esc(dshort(n.date))} — ${U.esc(n.member)}${(!unified && n.team) ? ' (' + U.esc(n.team) + ')' : ''}:</b> ${U.esc(n.text)}</div>`).join('')
+      : '';
 
     const cell = key => U.nf(data.totals[key] ?? 0);
 
@@ -423,6 +436,7 @@ const Monthly = (() => {
 
     <div class="sect">INCIDENTS / CONCERNS / RECOMMENDATIONS</div>
     <div class="narbox">${narrHTML}</div>
+    ${needsHTML ? `<div class="sect">FIELD NEEDS / REQUESTS</div><div class="narbox">${needsHTML}</div>` : ''}
   </div>
 
   ${photoSection(photos, teamName, !unified)}
@@ -443,9 +457,9 @@ const Monthly = (() => {
   /* ---------- CSV export (for the sheet / offline backup) -------------- */
   function toCSV(data) {
     const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const head = ['DATE', 'TIME', 'POST', 'VIOLATION', 'PLATE NUMBER', 'DRIVER', 'CT NUMBER', 'BPGT TF REMARKS', 'MEMBER', 'TEAM'];
+    const head = ['DATE', 'TIME', 'POST', 'VIOLATION', 'PLATE NUMBER', 'DRIVER', 'CT NUMBER', 'BPGT TF REMARKS', 'MEMBER', 'TEAM', 'FIELD NEEDS'];
     const lines = [head.map(q).join(',')];
-    data.rows.forEach(r => lines.push([r.date, r.time, r.post, r.violation, r.plate, r.driver, r.ct, r.remarks, r.member, r.team].map(q).join(',')));
+    data.rows.forEach(r => lines.push([r.date, r.time, r.post, r.violation, r.plate, r.driver, r.ct, r.remarks, r.member, r.team, r.needs || ''].map(q).join(',')));
     lines.push('');
     BP.TALLY_FIELDS.forEach(f => lines.push([q(f.label), q(data.totals[f.key])].join(',')));
     return lines.join('\r\n');

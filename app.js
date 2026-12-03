@@ -232,11 +232,11 @@ const initials = n => (n || 'TF').split(/\s+/).filter(Boolean).slice(0, 2).map(w
 function registerSW() {
   if ('caches' in window) {
     caches.keys().then(keys => {
-      keys.filter(k => k !== 'bpgt-v1.2.9').forEach(k => caches.delete(k));
+      keys.filter(k => k !== 'bpgt-v1.3.0').forEach(k => caches.delete(k));
     }).catch(() => {});
   }
   if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
-  navigator.serviceWorker.register('sw.js?v=1.2.5').then(reg => {
+  navigator.serviceWorker.register('sw.js?v=1.3.0').then(reg => {
     try { reg.update(); } catch (e) {}
   }).catch(e => console.warn('SW not registered', e.message));
 }
@@ -426,6 +426,7 @@ function reportCard(r, showMember = true) {
       <div class="meta">
         <span class="badge team-${U.esc(r.team)}">${U.esc(r.team)}</span>
         <span class="badge ${st.cls}">${U.esc(st.label || r.status)}</span>
+        ${r.needs && String(r.needs).trim() ? '<span class="badge warn">⚑ Needs</span>' : ''}
         <span>${entries} entr${entries === 1 ? 'y' : 'ies'}</span>
         ${vios ? `<span>· ${vios} violation${vios > 1 ? 's' : ''}</span>` : ''}
         ${r._dirty ? '<span title="waiting to sync">· <b>unsynced</b></span>' : ''}
@@ -616,6 +617,7 @@ function newDraft(opts = {}) {
     rows: [blankRow()],
     tally: { vehicles: '', passengers: '', arkabala: '', violations: '', incidents: '', tickets: '' },
     narrative: '',
+    needs: '',
     status: 'draft',
     leaderNote: '', supervisorNote: '', returnNote: '',
     _editMode: false
@@ -736,6 +738,20 @@ function viewEncode() {
   </div>
 
   <div class="card">
+    <h3>Field needs / requests</h3>
+    <p class="hint">${(!d._editMode && existing && existing.needs)
+      ? `Saved today: “${U.esc(existing.needs)}” — Anything typed below will be added.`
+      : 'What do you need on duty? (e.g. rain gear when it pours, water / hat under the scorching sun, shade, radio load…) The Team Leader, Supervisor and Administrator will see this in your report and in the monthly summary.'}</p>
+    <div class="need-chips" id="need-chips">
+      ${(BP.NEEDS_QUICK_PICKS || []).map(pick => {
+        const on = String(d.needs || '').split('\n').some(l => l.trim() === pick);
+        return `<button type="button" class="need-chip${on ? ' on' : ''}" data-need="${U.esc(pick)}">${U.esc(pick)}</button>`;
+      }).join('')}
+    </div>
+    <textarea class="input" id="f-needs" rows="3" placeholder="Tap a chip above, or type what you need… e.g. Raincoat + umbrella for MANGGA post — heavy rain, no cover.">${U.esc(d.needs || '')}</textarea>
+  </div>
+
+  <div class="card">
     <div class="btn-row" style="justify-content:space-between">
       <div class="btn-row">
         ${(d._editMode && !isMember())
@@ -818,7 +834,28 @@ function bindEncode(root) {
     if (e.target.dataset.field) syncField(e.target);
     else if (e.target.dataset.tally) d.tally[e.target.dataset.tally] = e.target.value === '' ? '' : U.num(e.target.value);
     else if (e.target.id === 'f-narrative') d.narrative = e.target.value;
+    else if (e.target.id === 'f-needs') {
+      d.needs = e.target.value;
+      root.querySelectorAll('.need-chip').forEach(ch => {
+        ch.classList.toggle('on', e.target.value.split('\n').some(l => l.trim() === ch.dataset.need));
+      });
+    }
     else if (e.target.id === 'f-date') d.date = e.target.value;
+  };
+
+  root.onclick = e => {
+    const chip = e.target.closest('.need-chip');
+    if (!chip || !App.draft) return;
+    e.preventDefault();
+    const pick = chip.dataset.need;
+    const ta = root.querySelector('#f-needs');
+    if (!ta) return;
+    const lines = ta.value.split('\n').map(l => l.trim()).filter(Boolean);
+    const has = lines.includes(pick);
+    const next = has ? lines.filter(l => l !== pick) : [...lines, pick];
+    ta.value = next.join('\n');
+    App.draft.needs = ta.value;
+    chip.classList.toggle('on', !has);
   };
 
   root.onchange = async e => {
@@ -892,8 +929,9 @@ async function saveDraft(submit) {
     return v !== '' && v !== null && v !== undefined && U.num(v) > 0;
   });
   const hasNarrative = Boolean((d.narrative || '').trim());
-  if (!meaningful.length && !hasTally && !hasNarrative) {
-    return U.toast('Add at least one log entry, a tally or a note', 'err');
+  const hasNeeds = Boolean((d.needs || '').trim());
+  if (!meaningful.length && !hasTally && !hasNarrative && !hasNeeds) {
+    return U.toast('Add at least one log entry, a tally, a note or a field need', 'err');
   }
 
   const reportId = d.id || `R-${d.date.replace(/-/g, '')}-${d.memberUsername || me()?.username || 'tf'}`;
@@ -932,6 +970,11 @@ async function saveDraft(submit) {
     const mergedNarrative = prevNarr && newNarr
       ? (prevNarr === newNarr ? prevNarr : `${prevNarr}\n${newNarr}`)
       : (newNarr || prevNarr);
+    const prevNeeds = (existing.needs || '').trim();
+    const newNeeds = (d.needs || '').trim();
+    const mergedNeeds = prevNeeds && newNeeds
+      ? (prevNeeds === newNeeds ? prevNeeds : `${prevNeeds}\n${newNeeds}`)
+      : (newNeeds || prevNeeds);
 
     reportToSave = {
       ...U.clone(existing),
@@ -944,6 +987,7 @@ async function saveDraft(submit) {
       rows: mergedRows,
       tally: mergedTally,
       narrative: mergedNarrative,
+      needs: mergedNeeds,
       status: submit ? 'submitted' : (existing.status === 'returned' ? 'returned' : (existing.status || 'draft')),
       returnNote: submit ? '' : (existing.returnNote || '')
     };
@@ -975,6 +1019,7 @@ async function saveDraft(submit) {
       rows: meaningful,
       tally: computedTally,
       narrative: (d.narrative || '').trim(),
+      needs: (d.needs || '').trim(),
       status: preserveReviewerStatus ? (d.status || existing?.status) : (submit ? 'submitted' : (d.status === 'returned' ? 'returned' : 'draft')),
       leaderNote: d.leaderNote || existing?.leaderNote || '',
       supervisorNote: d.supervisorNote || existing?.supervisorNote || '',
@@ -1073,7 +1118,7 @@ function viewMonitoring() {
         <span class="dot ${r ? 'on' : (onDuty ? 'off' : '')}" style="${!r && !onDuty ? 'background:#cbd3e6' : ''}"></span>
         <div style="flex:1">
           <div style="font-size:13.5px;font-weight:600">${U.esc(m.name)} <span class="badge" style="margin-left:4px">${U.esc(dutyShortFor(m))}</span></div>
-          <div class="small">${r ? `${(r.rows || []).length} entries · ${(r.rows || []).filter(x => x.violation).length} violations` : (onDuty ? 'No report filed (On duty)' : `Scheduled off duty (${U.esc(dutyFullFor(m))})`)}</div>
+          <div class="small">${r ? `${(r.rows || []).length} entries · ${(r.rows || []).filter(x => x.violation).length} violations${r.needs && String(r.needs).trim() ? ' · ⚑ Needs requested' : ''}` : (onDuty ? 'No report filed (On duty)' : `Scheduled off duty (${U.esc(dutyFullFor(m))})`)}</div>
         </div>
         ${r ? `<button class="btn sm ghost" data-report="${U.esc(r.id)}"><span class="badge ${st.cls}">${U.esc(st.label)}</span></button>` : (onDuty ? `<span class="badge draft">Missing</span>` : `<span class="badge">Off duty</span>`)}
       </div>`;
@@ -1267,6 +1312,13 @@ function viewMonthly() {
     ${data.narrative.map(n => `<div style="padding:9px 0;border-bottom:1px solid #f0f3f9">
       <div class="small"><b>${U.esc(Monthly.dshort(n.date))}</b> · ${U.esc(n.member)}</div>
       <div style="font-size:13.5px">${U.esc(n.text)}</div></div>`).join('')}
+  </div>` : ''}
+
+  ${(data.needs && data.needs.length) ? `<div class="card"><h3>⚑ Field needs / requests</h3>
+    <p class="hint">What enforcers asked for on duty — carried into the PDF.</p>
+    ${data.needs.map(n => `<div style="padding:9px 0;border-bottom:1px solid #f0f3f9">
+      <div class="small"><b>${U.esc(Monthly.dshort(n.date))}</b> · ${U.esc(n.member)}</div>
+      <div style="font-size:13.5px;white-space:pre-wrap">${U.esc(n.text)}</div></div>`).join('')}
   </div>` : ''}
 
   <div class="card">
@@ -1945,6 +1997,8 @@ function collectDraftSoft() {
   });
   const n = document.getElementById('f-narrative');
   if (n) App.draft.narrative = n.value;
+  const nd = document.getElementById('f-needs');
+  if (nd) App.draft.needs = nd.value;
   const dt = document.getElementById('f-date');
   if (dt) App.draft.date = dt.value;
 }
@@ -2037,6 +2091,9 @@ function reportDetailHTML(r, photos = []) {
   ${r.narrative ? `<h4 style="margin:16px 0 4px;font-size:13px;letter-spacing:.4px;text-transform:uppercase;color:#59668a">Incidents / concerns / recommendations</h4>
     <p style="margin:0;font-size:13.5px;white-space:pre-wrap">${U.esc(r.narrative)}</p>` : ''}
 
+  ${r.needs ? `<h4 style="margin:16px 0 4px;font-size:13px;letter-spacing:.4px;text-transform:uppercase;color:#59668a">⚑ Field needs / requests</h4>
+    <p style="margin:0;font-size:13.5px;white-space:pre-wrap">${U.esc(r.needs)}</p>` : ''}
+
   ${r.leaderNote ? `<div class="banner navy" style="margin-top:14px"><div class="ic">✓</div><div><b>Team Leader note</b><p>${U.esc(r.leaderNote)}</p></div></div>` : ''}
   ${r.supervisorNote ? `<div class="banner navy" style="margin-top:8px"><div class="ic">✓</div><div><b>Supervisor note</b><p>${U.esc(r.supervisorNote)}</p></div></div>` : ''}
   ${r.returnNote ? `<div class="banner" style="margin-top:8px"><div class="ic">!</div><div><b>Returned for correction</b><p>${U.esc(r.returnNote)}</p></div></div>` : ''}
@@ -2086,6 +2143,7 @@ async function printDailyReport(id) {
     period: { from: r.date, to: r.date, label: `${U.fmtLong(r.date)} (${U.weekday(r.date)})`, name: `${r.memberName} — ${U.fmtLong(r.date)}`, monthKey: r.date.slice(0, 7) },
     included: [r], excludedCount: 0, rows, totals,
     narrative: r.narrative ? [{ date: r.date, member: r.memberName, text: r.narrative.trim() }] : [],
+    needs: r.needs ? [{ date: r.date, member: r.memberName, text: r.needs.trim() }] : [],
     members, perMember: [], submissions: 1, activeDays: 1
   };
   let html = Monthly.buildHTML(singleData, logos, photos);

@@ -5,7 +5,7 @@
 
 const BP = {
   APP_NAME: 'BPGT TF Reports',
-  APP_VERSION: '1.2.9',
+  APP_VERSION: '1.3.0',
 
   /* ---------------------------------------------------------------------
      1. ORGANISATION HEADER  (used on screen + on the printable report)
@@ -49,6 +49,23 @@ const BP = {
   POSTS: [
     'PTT', 'BERNAS', 'MANGGA', 'ROTUNDA', 'ATE DONG',
     'ST PETER', 'SPPH', 'EC', 'BULIGAY', 'BR', 'OTHERS'
+  ],
+
+  /* Quick-pick chips for the FIELD NEEDS field (free text is allowed).
+     Enforcers are deployed under scorching sun / torrential rain, so these
+     cover the most common on-duty needs. The Team Leader / Supervisor /
+     Administrator see these in the report and in the monthly summary. */
+  NEEDS_QUICK_PICKS: [
+    'Rain gear / umbrella',
+    'Drinking water',
+    'Hat / sun protection',
+    'Shade / tent',
+    'Radio / load / battery',
+    'First aid / medicine',
+    'Flashlight',
+    'Gloves / boots',
+    'Rest area / chair',
+    'Traffic cones / signage'
   ],
 
   /* Quick-pick list for the VIOLATION field (free text is allowed)       */
