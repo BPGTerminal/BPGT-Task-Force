@@ -80,7 +80,7 @@ const App = {
   filters: { team: 'ALL', status: 'ALL', range: 'period' },
   monDate: U.today(),
   monTeam: 'ALL',
-  monthly: { team: 'Alpha', monthKey: Monthly.currentPeriod().monthKey },
+  monthly: { team: 'ALL', monthKey: Monthly.currentPeriod().monthKey },
   dutyTab: 'schedule',
   dutyWeek: null,
   deferredInstall: null
@@ -192,9 +192,9 @@ function enterApp(u) {
   document.getElementById('login-screen').hidden = true;
   document.getElementById('app').hidden = false;
   const role = BP.ROLES[u.role]?.label || u.role;
-  document.getElementById('top-sub').textContent = `${u.name} · ${role}${u.team && u.team !== 'BOTH' ? ' · ' + u.team : ''}`;
+  document.getElementById('top-sub').textContent = `${u.name} · ${role}`;
   document.getElementById('avatar-btn').textContent = initials(u.name);
-  document.getElementById('avatar-btn').style.background = u.team === 'Zulu' ? '#c9b8ff' : (u.team === 'Alpha' ? '#f4b23e' : '#ffd8a8');
+  document.getElementById('avatar-btn').style.background = '#ffd8a8';
 
   if (BP.NAV && Array.isArray(BP.NAV.supervisor) && !BP.NAV.supervisor.includes('users')) {
     BP.NAV.supervisor.push('users');
@@ -232,7 +232,7 @@ const initials = n => (n || 'TF').split(/\s+/).filter(Boolean).slice(0, 2).map(w
 function registerSW() {
   if ('caches' in window) {
     caches.keys().then(keys => {
-      keys.filter(k => k !== 'bpgt-v1.2.5').forEach(k => caches.delete(k));
+      keys.filter(k => k !== 'bpgt-v1.2.9').forEach(k => caches.delete(k));
     }).catch(() => {});
   }
   if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
@@ -357,49 +357,53 @@ function bindView() {
 }
 
 /* ================================================================ shared = */
-const TEAM_DUTY_DAYS = {
-  Alpha: [1, 2, 3, 4],     // Monday – Thursday
-  Zulu:  [5, 6, 0, 1]      // Friday – Monday
-};
-const TEAM_DUTY_LABEL = {
-  Alpha: 'Mon–Thu',
-  Zulu:  'Fri–Mon'
-};
-const TEAM_DUTY_FULL = {
-  Alpha: 'Monday – Thursday',
-  Zulu:  'Friday – Monday'
-};
-
-function isTeamOnDuty(team, isoDate = U.today()) {
+/* Unified Task Force — individual standing weekly duty schedule.
+   Everyone is on duty Mon & Tue; each member has 5 duty days/week.
+   Schedule lives in BP.DUTY_SCHEDULE (config.js), keyed by username. */
+function dutyInfoFor(userOrUsername) {
+  const un = typeof userOrUsername === 'string'
+    ? userOrUsername
+    : (userOrUsername?.username || '');
+  return (BP.DUTY_SCHEDULE && BP.DUTY_SCHEDULE[String(un).toLowerCase()]) || null;
+}
+function dutyShortFor(userOrUsername) {
+  const info = dutyInfoFor(userOrUsername);
+  return info ? info.short : 'Mon–Fri';
+}
+function dutyFullFor(userOrUsername) {
+  const info = dutyInfoFor(userOrUsername);
+  return info ? info.full : 'Monday – Friday';
+}
+function isMemberOnDuty(userOrUsername, isoDate = U.today()) {
+  const info = dutyInfoFor(userOrUsername);
+  if (!info) return true;
   const d = U.parseISO(isoDate);
   if (!d || isNaN(d)) return true;
-  const dow = d.getDay();
-  const days = TEAM_DUTY_DAYS[team];
-  return days ? days.includes(dow) : true;
+  return info.days.includes(d.getDay());
 }
-
-function dutyTeamsForDate(isoDate = U.today()) {
-  return ['Alpha', 'Zulu'].filter(t => isTeamOnDuty(t, isoDate));
+function dutyMembersForDate(isoDate = U.today()) {
+  return API.users()
+    .filter(u => u.role === 'member' && isMemberOnDuty(u, isoDate))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
-
-function nextDutyDateForTeam(team, fromIso = U.today()) {
+function nextDutyDateForMember(userOrUsername, fromIso = U.today()) {
   const base = U.parseISO(fromIso);
   for (let i = 0; i < 8; i++) {
     const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i);
     const ds = U.iso(d);
-    if (isTeamOnDuty(team, ds)) return ds;
+    if (isMemberOnDuty(userOrUsername, ds)) return ds;
   }
   return fromIso;
 }
+/* Back-compat shims (historical Nov 2026 views only) */
+function isTeamOnDuty(team, isoDate = U.today()) { return true; }
+function dutyTeamsForDate(isoDate = U.today()) { return ['ALL']; }
 
 function dutyBadge(isoDate = U.today()) {
-  const teams = dutyTeamsForDate(isoDate);
+  const members = dutyMembersForDate(isoDate);
   const dayName = U.weekday(isoDate).slice(0, 3);
-  if (teams.length === 1) {
-    const t = teams[0];
-    return `<span class="badge team-${U.esc(t)}">On duty (${U.esc(dayName)}): ${U.esc(t)} Team (${U.esc(TEAM_DUTY_LABEL[t])})</span>`;
-  }
-  return `<span class="badge">On duty (${U.esc(dayName)}): Alpha &amp; Zulu Teams</span>`;
+  const names = members.map(m => U.esc(m.name.split(' ').pop())).join(', ');
+  return `<span class="badge">On duty (${U.esc(dayName)}): ${members.length} member${members.length === 1 ? '' : 's'} — ${names}</span>`;
 }
 
 function periodBadge() {
@@ -446,11 +450,11 @@ function viewDashboard() {
   const mine = isMember() ? all.filter(r => r.memberId === u.id) : all;
   const todayRep = all.filter(r => r.date === U.today());
 
-  const teamMembers = API.users().filter(x => x.role === 'member' && (isMember() ? x.team === u.team : true))
-    .sort((a, b) => (isTeamOnDuty(b.team, U.today()) ? 1 : 0) - (isTeamOnDuty(a.team, U.today()) ? 1 : 0));
-  const onDutyTodayMembers = teamMembers.filter(m => isTeamOnDuty(m.team, U.today()));
+  const teamMembers = API.users().filter(x => x.role === 'member')
+    .sort((a, b) => (isMemberOnDuty(b, U.today()) ? 1 : 0) - (isMemberOnDuty(a, U.today()) ? 1 : 0) || a.name.localeCompare(b.name));
+  const onDutyTodayMembers = teamMembers.filter(m => isMemberOnDuty(m, U.today()));
   const dutyTargetCount = onDutyTodayMembers.length || teamMembers.length;
-  const dutyTeamsToday = dutyTeamsForDate(U.today());
+  const dutyTeamsToday = onDutyTodayMembers.map(m => m.name.split(' ').pop());
   const submittedToday = new Set(todayRep.map(r => r.memberId));
   const todayEntries = U.sum(todayRep, r => (r.rows || []).length);
   const pending = all.filter(r => r.status === 'submitted').length;
@@ -496,7 +500,7 @@ function viewDashboard() {
   <div class="view-head">
     <div style="min-width:0">
       <h2>${greet}, ${U.esc(u.name.split(' ')[0])}</h2>
-      <p>${U.esc(BP.ROLES[u.role].label)}${u.team !== 'BOTH' ? ' · ' + U.esc(u.team) + ' Team (' + U.esc(TEAM_DUTY_LABEL[u.team] || '') + ')' : ''} · ${U.fmtLong(U.today())}</p>
+      <p>${U.esc(BP.ROLES[u.role].label)} · ${U.fmtLong(U.today())}${dutyInfoFor(u) ? ' · Duty: ' + U.esc(dutyShortFor(u)) : ''}</p>
       <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${periodBadge()}${dutyBadge(U.today())}</div>
     </div>
     <div class="btn-row">
@@ -511,7 +515,7 @@ function viewDashboard() {
       <div class="btn-row" style="margin-top:9px"><button class="btn sm primary" data-report="${U.esc(returned[0].id)}">Open report</button></div></div></div>` : ''}
 
   <div class="kpis">
-    ${kpi("Today's submissions", `${submittedToday.size}<span style="font-size:14px;color:#8a97b3"> / ${dutyTargetCount}</span>`, isMember() ? `${todayEntries} entr${todayEntries === 1 ? 'y' : 'ies'} today · ${u.team} Team` : `${todayEntries} entr${todayEntries === 1 ? 'y' : 'ies'} today · On duty: ${dutyTeamsToday.join(' & ')}`, 'navy')}
+    ${kpi("Today's submissions", `${submittedToday.size}<span style="font-size:14px;color:#8a97b3"> / ${dutyTargetCount}</span>`, isMember() ? `${todayEntries} entr${todayEntries === 1 ? 'y' : 'ies'} today · Duty: ${U.esc(dutyShortFor(u))}` : `${todayEntries} entr${todayEntries === 1 ? 'y' : 'ies'} today · On duty: ${dutyTeamsToday.join(', ')}`, 'navy')}
     ${kpi('Period entries', U.nf(entries), U.esc(p.name))}
     ${kpi('Violations noted', U.nf(violations), 'apprehension entries')}
     ${canMonitor()
@@ -524,9 +528,9 @@ function viewDashboard() {
   ${canMonitor() ? `
   <div class="card">
     <h3>Member submission status — today (${U.esc(U.weekday(U.today()))})</h3>
-    <p class="hint">Scheduled duty: <b>Alpha Team (Mon–Thu)</b> · <b>Zulu Team (Fri–Mon)</b></p>
+    <p class="hint">Standing weekly duty (everyone Mon &amp; Tue): <b>Bacalla (TL)</b> Mon–Wed, Sat–Sun · <b>Macatubal</b> Mon–Thu, Sun · <b>Aliones &amp; Quitain</b> Mon–Fri · <b>Gado</b> Mon–Wed, Fri, Sun · <b>Tiang</b> Mon–Tue, Thu, Sat–Sun · <b>Guintangan</b> Mon–Tue, Fri–Sun</p>
     ${teamMembers.map(m => {
-      const onDuty = isTeamOnDuty(m.team, U.today());
+      const onDuty = isMemberOnDuty(m, U.today());
       const repToday = todayRep.find(r => r.memberId === m.id);
       const filed = Boolean(repToday);
       const repEntries = (repToday?.rows || []).length;
@@ -535,11 +539,11 @@ function viewDashboard() {
         <span class="dot ${filed ? 'on' : (onDuty ? 'off' : '')}" style="${!filed && !onDuty ? 'background:#cbd3e6' : ''}"></span>
         <div style="flex:1">
           <div style="font-size:13.5px;font-weight:600">${U.esc(m.name)}</div>
-          <div class="small">${U.esc(m.team)} Team · ${U.esc(TEAM_DUTY_LABEL[m.team] || '')}${onDuty ? ' (On duty today)' : ' (Off duty today)'}</div>
+          <div class="small">Duty: ${U.esc(dutyShortFor(m))}${onDuty ? ' (On duty today)' : ' (Off duty today)'}</div>
         </div>
         ${filed
           ? `<span class="badge ok">Filed (${repEntries} entr${repEntries === 1 ? 'y' : 'ies'})</span>`
-          : (onDuty ? `<span class="badge draft">No report</span>` : `<span class="badge">Off duty (${U.esc(TEAM_DUTY_LABEL[m.team] || '')})</span>`)}
+          : (onDuty ? `<span class="badge draft">No report</span>` : `<span class="badge">Off duty</span>`)}
       </div>`;
     }).join('')}
   </div>` : ''}
@@ -595,17 +599,17 @@ function newDraft(opts = {}) {
     }
   }
   const members = API.users().filter(x => x.role === 'member');
-  const defaultTeam = opts.team || (u.team === 'BOTH' ? 'Alpha' : u.team);
+  const defaultTeam = opts.team || (u.team && u.team !== 'BOTH' ? u.team : 'ALL');
   let target = u;
   if (opts.memberId) {
     target = API.userById(opts.memberId) || u;
   } else if (u.role !== 'member' && members.length) {
-    target = members.find(m => m.team === defaultTeam) || members[0];
+    target = members.find(m => isMemberOnDuty(m, opts.date || U.today())) || members[0];
   }
   return {
     id: '',
     date: opts.date || U.today(),
-    team: target.team === 'BOTH' ? defaultTeam : (target.team || defaultTeam),
+    team: target.team === 'BOTH' ? 'ALL' : (target.team || defaultTeam),
     memberId: target.id,
     memberName: target.name,
     memberUsername: target.username,
@@ -1016,15 +1020,15 @@ async function saveDraft(submit) {
 /* ============================================================= monitoring = */
 function viewMonitoring() {
   const date = App.monDate;
-  const team = App.monTeam;
-  const members = API.users().filter(u => u.role === 'member' && (team === 'ALL' || u.team === team))
-    .sort((a, b) => (isTeamOnDuty(b.team, date) ? 1 : 0) - (isTeamOnDuty(a.team, date) ? 1 : 0));
-  const onDutyMembers = members.filter(m => isTeamOnDuty(m.team, date));
-  const expectedCount = team === 'ALL' ? (onDutyMembers.length || members.length) : members.length;
-  const dayReps = API.query({ from: date, to: date, team });
+  const team = 'ALL';
+  const members = API.users().filter(u => u.role === 'member')
+    .sort((a, b) => (isMemberOnDuty(b, date) ? 1 : 0) - (isMemberOnDuty(a, date) ? 1 : 0) || a.name.localeCompare(b.name));
+  const onDutyMembers = members.filter(m => isMemberOnDuty(m, date));
+  const expectedCount = onDutyMembers.length || members.length;
+  const dayReps = API.query({ from: date, to: date, team: 'ALL' });
   const byMember = id => dayReps.find(r => r.memberId === id);
   const p = Monthly.currentPeriod();
-  const period = API.query({ from: p.from, to: p.to, team });
+  const period = API.query({ from: p.from, to: p.to, team: 'ALL' });
   const pending = period.filter(r => r.status === 'submitted');
 
   const perMember = members.map(m => {
@@ -1046,7 +1050,7 @@ function viewMonitoring() {
 
   <div class="filters">
     <div class="seg" style="flex:1">
-      ${['ALL', 'Alpha', 'Zulu'].map(t => `<button data-action="mon-team" data-team="${t}" class="${team === t ? 'active' : ''}">${t === 'ALL' ? 'All teams' : t + ' (' + TEAM_DUTY_LABEL[t] + ')'}</button>`).join('')}
+      <button class="active">All members (Task Force)</button>
     </div>
     <input class="input" type="date" id="mon-date" value="${U.esc(date)}" style="max-width:190px">
   </div>
@@ -1060,16 +1064,16 @@ function viewMonitoring() {
 
   <div class="card">
     <h3>Who filed — ${U.fmtLong(date)} (${U.esc(U.weekday(date))})</h3>
-    <p class="hint">Scheduled duty: <b>Alpha Team (Mon–Thu)</b> · <b>Zulu Team (Fri–Mon)</b>. Tap a filed report to open and verify it.</p>
+    <p class="hint">Standing weekly duty — everyone Mon &amp; Tue; each member 5 days/week (see Duty Schedule). Tap a filed report to open and verify it.</p>
     ${members.map(m => {
       const r = byMember(m.id);
       const st = r ? (BP.STATUS[r.status] || {}) : null;
-      const onDuty = isTeamOnDuty(m.team, date);
+      const onDuty = isMemberOnDuty(m, date);
       return `<div class="session-row">
         <span class="dot ${r ? 'on' : (onDuty ? 'off' : '')}" style="${!r && !onDuty ? 'background:#cbd3e6' : ''}"></span>
         <div style="flex:1">
-          <div style="font-size:13.5px;font-weight:600">${U.esc(m.name)} <span class="badge team-${U.esc(m.team)}" style="margin-left:4px">${U.esc(m.team)} · ${U.esc(TEAM_DUTY_LABEL[m.team] || '')}</span></div>
-          <div class="small">${r ? `${(r.rows || []).length} entries · ${(r.rows || []).filter(x => x.violation).length} violations` : (onDuty ? 'No report filed (On duty)' : `Scheduled off duty (${TEAM_DUTY_FULL[m.team] || ''})`)}</div>
+          <div style="font-size:13.5px;font-weight:600">${U.esc(m.name)} <span class="badge" style="margin-left:4px">${U.esc(dutyShortFor(m))}</span></div>
+          <div class="small">${r ? `${(r.rows || []).length} entries · ${(r.rows || []).filter(x => x.violation).length} violations` : (onDuty ? 'No report filed (On duty)' : `Scheduled off duty (${U.esc(dutyFullFor(m))})`)}</div>
         </div>
         ${r ? `<button class="btn sm ghost" data-report="${U.esc(r.id)}"><span class="badge ${st.cls}">${U.esc(st.label)}</span></button>` : (onDuty ? `<span class="badge draft">Missing</span>` : `<span class="badge">Off duty</span>`)}
       </div>`;
@@ -1093,10 +1097,10 @@ function viewMonitoring() {
     <p class="hint">${U.esc(p.label)}</p>
     <div class="tbl-wrap">
       <table class="tbl">
-        <thead><tr><th>Member</th><th>Team</th><th>Days filed</th><th>Entries</th><th>Violations</th><th>Tickets</th><th>Last filed</th></tr></thead>
+        <thead><tr><th>Member</th><th>Duty days</th><th>Days filed</th><th>Entries</th><th>Violations</th><th>Tickets</th><th>Last filed</th></tr></thead>
         <tbody>${perMember.map(x => `<tr>
           <td><b>${U.esc(x.m.name)}</b></td>
-          <td><span class="badge team-${U.esc(x.m.team)}">${U.esc(x.m.team)}</span></td>
+          <td><span class="badge">${U.esc(dutyShortFor(x.m))}</span></td>
           <td>${x.days}</td><td>${x.entries}</td><td>${x.vios}</td><td>${x.tickets}</td>
           <td>${x.last === '—' ? '—' : U.fmtLong(x.last)}</td>
         </tr>`).join('')}</tbody>
@@ -1150,7 +1154,7 @@ function viewReports() {
         `<button data-action="range" data-range="${k}" class="${f.range === k ? 'active' : ''}">${l}</button>`).join('')}
     </div>
     <select class="input" id="f-team-filter" style="max-width:140px">
-      ${['ALL', ...BP.TEAMS].map(t => `<option value="${t}" ${f.team === t ? 'selected' : ''}>${t === 'ALL' ? 'All teams' : t}</option>`).join('')}
+      ${['ALL', ...BP.TEAMS].map(t => `<option value="${t}" ${f.team === t ? 'selected' : ''}>${t === 'ALL' ? 'All members (Task Force)' : t + ' (historical)'}</option>`).join('')}
     </select>
     <select class="input" id="f-status-filter" style="max-width:160px">
       ${[['ALL', 'Any status'], ['submitted', 'Submitted'], ['reviewed', 'Verified'], ['approved', 'Approved'], ['returned', 'Returned'], ['draft', 'Drafts']]
@@ -1173,8 +1177,11 @@ function bindReports(root) {
 /* =============================================================== monthly = */
 function viewMonthly() {
   const periods = Monthly.periodOptions(18);
-  const mk = App.monthly.monthKey, team = App.monthly.team;
+  const mk = App.monthly.monthKey;
   const period = Monthly.MONTHKEY_NAMES(mk);
+  const unified = mk >= (BP.UNIFIED_FROM_MONTH || '2026-12');
+  const team = unified ? 'ALL' : App.monthly.team;
+  if (unified && App.monthly.team !== 'ALL') App.monthly.team = 'ALL';
   const data = Monthly.aggregate(team, period);
   const canDeliver = API.isCloud() && ['admin', 'supervisor', 'leader'].includes(me().role);
 
@@ -1188,10 +1195,12 @@ function viewMonthly() {
     <select class="input" id="m-period" style="flex:1;min-width:190px">
       ${periods.map(p => `<option value="${p.monthKey}" ${p.monthKey === mk ? 'selected' : ''}>${p.name} (${p.label})</option>`).join('')}
     </select>
-    <select class="input" id="m-team" style="max-width:210px">
-      ${BP.TEAMS.map(t => `<option value="${t}" ${t === team ? 'selected' : ''}>${t} Team</option>`).join('')}
-      <option value="ALL" ${team === 'ALL' ? 'selected' : ''}>Alpha + Zulu (combined)</option>
-    </select>
+    ${unified
+      ? `<span class="badge gold" style="align-self:center;padding:8px 12px">BPGT Task Force (unified)</span>`
+      : `<select class="input" id="m-team" style="max-width:210px">
+          ${BP.TEAMS.map(t => `<option value="${t}" ${t === team ? 'selected' : ''}>${t} Team</option>`).join('')}
+          <option value="ALL" ${team === 'ALL' ? 'selected' : ''}>Alpha + Zulu (combined)</option>
+        </select>`}
   </div>
 
   <div class="kpis">
@@ -1204,7 +1213,7 @@ function viewMonthly() {
   </div>
 
   <div class="card">
-    <h3>${team === 'ALL' ? 'Alpha + Zulu (combined)' : U.esc(team) + ' Team'} — ${U.esc(period.name)}</h3>
+    <h3>${unified ? 'BPGT Task Force (unified)' : (team === 'ALL' ? 'Alpha + Zulu (combined)' : U.esc(team) + ' Team')} — ${U.esc(period.name)}</h3>
     <p class="hint">${U.esc(period.label)}${data.excludedCount ? ` · ${data.excludedCount} draft/returned report(s) excluded` : ''} · ${data.rows.length} log entries · <span id="photo-count">checking photos…</span></p>
     <div class="btn-row">
       <button class="btn primary" data-action="preview-doc">${icon('eye')} Preview document</button>
@@ -1235,7 +1244,7 @@ function viewMonthly() {
 
   <div class="card" id="monthly-photo-card">
     <h3>Photo documentation — included in PDF</h3>
-    <p class="hint" id="monthly-photo-sub">Loading field photos for ${team === 'ALL' ? 'Alpha + Zulu (combined)' : U.esc(team) + ' Team'}…</p>
+    <p class="hint" id="monthly-photo-sub">Loading field photos for ${unified ? 'BPGT Task Force' : (team === 'ALL' ? 'Alpha + Zulu (combined)' : U.esc(team) + ' Team')}…</p>
     <div id="monthly-photo-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:10px"></div>
   </div>
 
@@ -1276,6 +1285,10 @@ function bindMonthly(root) {
   const t = root.querySelector('#m-team');
   if (p) p.addEventListener('change', e => { App.monthly.monthKey = e.target.value; render(); });
   if (t) t.addEventListener('change', e => { App.monthly.team = e.target.value; render(); });
+  const effTeam = () => {
+    const mk = App.monthly.monthKey;
+    return mk >= (BP.UNIFIED_FROM_MONTH || '2026-12') ? 'ALL' : App.monthly.team;
+  };
 
   // photo count + gallery for the appendix (IndexedDB + Cloud Seed is async)
   (async () => {
@@ -1283,13 +1296,13 @@ function bindMonthly(root) {
     const sub = root.querySelector('#monthly-photo-sub');
     const grid = root.querySelector('#monthly-photo-grid');
     const period = Monthly.MONTHKEY_NAMES(App.monthly.monthKey);
-    const data = Monthly.aggregate(App.monthly.team, period);
+    const data = Monthly.aggregate(effTeam(), period);
     try {
-      const list = await Photos.forSummary(period, App.monthly.team, data.included.map(r => r.id));
+      const list = await Photos.forSummary(period, effTeam(), data.included.map(r => r.id));
       const n = list.length;
       if (el) el.textContent = n ? `${n} photo(s) in the PDF` : 'no photos in this period';
       if (sub) {
-        const tName = App.monthly.team === 'ALL' ? 'Alpha + Zulu (combined)' : `${App.monthly.team} Team`;
+        const tName = effTeam() === 'ALL' ? (App.monthly.monthKey >= (BP.UNIFIED_FROM_MONTH || '2026-12') ? 'BPGT Task Force' : 'Alpha + Zulu (combined)') : `${effTeam()} Team`;
         sub.textContent = n
           ? `All ${n} field photo(s) for ${tName} (${period.label}) are automatically embedded in the PDF report.`
           : `No field photos recorded for ${tName} in this period.`;
@@ -1310,7 +1323,7 @@ function bindMonthly(root) {
               <div style="padding:7px 8px;font-size:11.5px;line-height:1.35">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
                   <b>#${idx + 1} · ${U.esc(Monthly.dshort(p.date))}</b>
-                  <span class="badge team-${U.esc(p.team || 'Alpha')}" style="font-size:10px;padding:1px 6px">${U.esc(p.team || '')}</span>
+                  ${(effTeam() === 'ALL' && App.monthly.monthKey >= (BP.UNIFIED_FROM_MONTH || '2026-12')) ? '' : `<span class="badge team-${U.esc(p.team || 'Alpha')}" style="font-size:10px;padding:1px 6px">${U.esc(p.team || '')}</span>`}
                 </div>
                 <div style="margin-top:2px"><b>${U.esc(p.post || '—')}</b>${p.plate ? ` · Plate: <b>${U.esc(p.plate)}</b>` : ''}</div>
                 <div style="color:#8f2318;font-weight:600">${U.esc(p.violation || 'Field Documentation')}</div>
@@ -1479,7 +1492,7 @@ function viewUsers() {
             <div class="u-sub">${U.esc(u.position || BP.ROLES[u.role]?.label || '')} · <span class="mono">${U.esc(u.username)}</span></div>
             <div class="u-badges">
               <span class="badge">${U.esc(BP.ROLES[u.role]?.short || u.role)}</span>
-              ${u.team !== 'BOTH' ? `<span class="badge team-${U.esc(u.team)}">${U.esc(u.team)}</span>` : ''}
+              ${u.role === 'member' ? `<span class="badge">${U.esc(dutyShortFor(u))}</span>` : ''}
               ${u.active === false ? '<span class="badge danger">Inactive</span>' : '<span class="badge ok">Active</span>'}
               ${u.mustChange ? '<span class="badge warn">Default PIN</span>' : ''}
             </div>
@@ -1505,6 +1518,7 @@ function userFormHTML(u = {}) {
     <div><label class="lbl">Role</label><select class="input" id="u-role">${roles}</select></div>
     <div><label class="lbl">Team</label><select class="input" id="u-team">
       ${['Alpha', 'Zulu', 'BOTH'].map(t => `<option ${u.team === t ? 'selected' : ''}>${t}</option>`).join('')}
+      <option value="ALL" ${u.team === 'ALL' ? 'selected' : ''}>ALL (Task Force)</option>
     </select></div>
     <div><label class="lbl">Position on report</label><input class="input" id="u-position" value="${U.esc(u.position || 'Para-traffic Enforcer')}"></div>
     <div class="full"><label class="lbl">PIN ${u.id ? '(leave blank to keep current)' : `(default ${BP.DEFAULT_PIN})`}</label>
@@ -1556,7 +1570,7 @@ function viewSettings() {
 
   <div class="card">
     <h3>Automatic monthly PDF</h3>
-    <p class="hint">A time-driven trigger in Apps Script runs on the <b>${BP.AUTO_PDF_DAY}th of every month at 6:00 PM</b>. For each team it builds the summary covering the 26th → 25th, saves the PDF to Drive and e-mails it to ${U.esc(BP.org.googleAccount)}.</p>
+    <p class="hint">A time-driven trigger in Apps Script runs on the <b>${BP.AUTO_PDF_DAY}th of every month at 6:00 PM</b>. It builds the summary covering the 26th → 25th (one unified Task Force PDF from December 2026; Alpha/Zulu PDFs for earlier months), saves the PDF to Drive and e-mails it to ${U.esc(BP.org.googleAccount)}.</p>
     <div class="session-row"><span class="dot ${cloud ? 'on' : 'off'}"></span><div style="flex:1">
       <div style="font-size:13.5px;font-weight:600">Scheduled trigger</div>
       <div class="small">${cloud ? 'Runs server-side — the app does not need to be open.' : 'Configure the connection, then run installTriggers() once in Apps Script.'}</div></div></div>
@@ -1613,7 +1627,7 @@ function viewSettings() {
       <li><b>Notices &amp; directives</b> — the Administrator posts an announcement; everyone can acknowledge it, and acknowledgements are recorded.</li>
       <li><b>Duty &amp; leave</b> — weekly shift/post assignments plus leave requests with approval.</li>
       <li><b>Photo documentation</b> — attach up to 4 photos per apprehension (stored on the phone, copied to Drive when connected).</li>
-      <li><b>Combined PDF</b> — choose “Alpha + Zulu (combined)” in the Monthly summary.</li>
+      <li><b>Unified Task Force PDF</b> — from December 2026 the Monthly summary is one BPGT Task Force report (no Alpha/Zulu split). Earlier months keep their Alpha/Zulu reports.</li>
       <li><b>Statistics</b> — violations per post and weekly activity on the dashboard.</li>
     </ul>
     <h4>Reporting period</h4>
@@ -1682,7 +1696,7 @@ async function handleAction(action, data, el, ev) {
       return render();
     }
     case 'add-slot': {
-      const slot = { date: data.date || U.today(), team: me().team === 'BOTH' ? 'Alpha' : me().team,
+      const slot = { date: data.date || U.today(), team: 'ALL',
                      shift: 'AM', post: 'PTT', memberId: '', memberName: '', note: '' };
       return openSlotModal(null, slot);
     }
@@ -1699,7 +1713,7 @@ async function handleAction(action, data, el, ev) {
         shift: document.getElementById('s-shift').value,
         post: document.getElementById('s-post').value,
         note: document.getElementById('s-note').value,
-        memberId, memberName: m ? m.name : '', team: m ? m.team : 'Alpha'
+        memberId, memberName: m ? m.name : '', team: 'ALL'
       });
       closeModal(); render(); U.toast('Assignment saved', 'ok');
       return;
@@ -2068,7 +2082,7 @@ async function printDailyReport(id) {
   BP.TALLY_FIELDS.forEach(f => { totals[f.key] = U.num(r.tally?.[f.key]); });
   const members = API.users().filter(u => u.role === 'member' && u.team === r.team && u.active !== false);
   const singleData = {
-    team: r.team || 'Alpha',
+    team: r.team || 'ALL',
     period: { from: r.date, to: r.date, label: `${U.fmtLong(r.date)} (${U.weekday(r.date)})`, name: `${r.memberName} — ${U.fmtLong(r.date)}`, monthKey: r.date.slice(0, 7) },
     included: [r], excludedCount: 0, rows, totals,
     narrative: r.narrative ? [{ date: r.date, member: r.memberName, text: r.narrative.trim() }] : [],
@@ -2435,55 +2449,57 @@ function dutyScheduleHTML() {
   const start = weekStart(App.dutyWeek || new Date());
   const days = Array.from({ length: 7 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
   const from = U.iso(days[0]), to = U.iso(days[6]);
-  const team = me().team === 'BOTH' ? 'ALL' : me().team;
   const slots = API.schedule(from, to, 'ALL');
   const canEdit = canMonitor();
   const mine = me();
+  const roster = API.users().filter(u => u.role === 'member')
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const tl = API.users().find(u => u.role === 'leader');
 
   const myNext = API.schedule(U.today(), U.iso(new Date(Date.now() + 7 * 864e5)), 'ALL')
     .filter(s => s.memberId === mine.id)
     .sort((a, b) => a.date.localeCompare(b.date))[0];
-  const autoNextDate = mine.team && mine.team !== 'BOTH' ? nextDutyDateForTeam(mine.team, U.today()) : U.today();
+  const autoNextDate = nextDutyDateForMember(mine, U.today());
   const nextDayLabel = myNext
     ? U.DAYS[U.parseISO(myNext.date).getDay()].slice(0, 3)
     : U.DAYS[U.parseISO(autoNextDate).getDay()].slice(0, 3);
   const nextSubLabel = myNext
     ? `${U.fmtLong(myNext.date)} · ${myNext.shift}`
-    : (mine.team && mine.team !== 'BOTH'
-        ? `${U.fmtLong(autoNextDate)} · ${mine.team} Team (${TEAM_DUTY_LABEL[mine.team]})`
-        : `Today: ${dutyTeamsForDate(U.today()).join(' & ')} Team`);
-
-  const alphaMembers = API.users().filter(u => u.role === 'member' && u.team === 'Alpha').map(u => u.name).join(' · ');
-  const zuluMembers = API.users().filter(u => u.role === 'member' && u.team === 'Zulu').map(u => u.name).join(' · ');
+    : `${U.fmtLong(autoNextDate)} · Duty: ${dutyShortFor(mine)}`;
+  const onDutyToday = dutyMembersForDate(U.today());
 
   return `
   <div class="kpis">
     ${kpi('My next duty', U.esc(nextDayLabel), U.esc(nextSubLabel), 'navy')}
-    ${kpi('Team schedule', 'Mon–Thu / Fri–Mon', 'Alpha: Mon–Thu · Zulu: Fri–Mon')}
+    ${kpi('On duty today', U.esc(String(onDutyToday.length)), U.esc(onDutyToday.map(m => m.name.split(' ').pop()).join(', ') || '—'))}
+    ${kpi('Duty pattern', '5 days / week', 'Everyone Mon &amp; Tue')}
   </div>
 
   <div class="card">
-    <h3>Standing team duty schedule</h3>
-    <p class="hint">Regular weekly duty rotation for Brooke's Point Grand Terminal Task Force</p>
-    <div class="session-row" style="align-items:flex-start">
-      <span class="badge team-Alpha" style="min-width:92px;justify-content:center">Alpha Team</span>
+    <h3>Standing weekly duty schedule — BPGT Task Force (unified)</h3>
+    <p class="hint">Everyone is on duty on <b>Monday and Tuesday</b>. Each member has 5 duty days per week. The Alpha/Zulu split no longer applies (from December 2026).</p>
+    ${roster.map(m => {
+      const onDuty = isMemberOnDuty(m, U.today());
+      return `<div class="session-row" style="align-items:flex-start">
+        <span class="dot ${onDuty ? 'on' : ''}" style="${!onDuty ? 'background:#cbd3e6' : ''}"></span>
+        <div style="flex:1">
+          <div style="font-size:13.5px;font-weight:700;color:var(--navy)">${U.esc(m.name)}${m.role === 'leader' ? ' (TL)' : ''}</div>
+          <div class="small">${U.esc(dutyFullFor(m))} — <b>${U.esc(dutyShortFor(m))}</b>${onDuty ? ' · <b>On duty today</b>' : ''}</div>
+        </div>
+      </div>`;
+    }).join('')}
+    ${tl && !roster.some(m => m.id === tl.id) ? `<div class="session-row" style="align-items:flex-start">
+      <span class="dot ${isMemberOnDuty(tl, U.today()) ? 'on' : ''}" style="${!isMemberOnDuty(tl, U.today()) ? 'background:#cbd3e6' : ''}"></span>
       <div style="flex:1">
-        <div style="font-size:13.5px;font-weight:700;color:var(--navy)">Monday – Thursday</div>
-        <div class="small">${U.esc(alphaMembers)}</div>
+        <div style="font-size:13.5px;font-weight:700;color:var(--navy)">${U.esc(tl.name)} (Team Leader)</div>
+        <div class="small">${U.esc(dutyFullFor(tl))} — <b>${U.esc(dutyShortFor(tl))}</b>${isMemberOnDuty(tl, U.today()) ? ' · <b>On duty today</b>' : ''}</div>
       </div>
-    </div>
-    <div class="session-row" style="align-items:flex-start">
-      <span class="badge team-Zulu" style="min-width:92px;justify-content:center">Zulu Team</span>
-      <div style="flex:1">
-        <div style="font-size:13.5px;font-weight:700;color:var(--navy)">Friday – Monday</div>
-        <div class="small">${U.esc(zuluMembers)}</div>
-      </div>
-    </div>
+    </div>` : ''}
   </div>
 
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:9px;flex-wrap:wrap">
-      <div><h3>Week of ${U.esc(U.fmtLong(from))}</h3><p class="hint" style="margin:0 0 8px">Standing team rotation plus any specific post assignments</p></div>
+      <div><h3>Week of ${U.esc(U.fmtLong(from))}</h3><p class="hint" style="margin:0 0 8px">Who is on duty each day, plus any specific post assignments</p></div>
       <div class="btn-row">
         <button class="btn ghost sm" data-action="duty-week" data-dir="-1">${icon('back')} Prev</button>
         <button class="btn ghost sm" data-action="duty-week" data-dir="0">This week</button>
@@ -2496,7 +2512,7 @@ function dutyScheduleHTML() {
       ${days.map(d => {
         const ds = U.iso(d);
         const daySlots = slots.filter(s => s.date === ds);
-        const dayTeams = dutyTeamsForDate(ds);
+        const dayMembers = dutyMembersForDate(ds);
         const isToday = ds === U.today();
         return `<div class="wday ${isToday ? 'today' : ''}">
           <div class="wd-head">
@@ -2504,18 +2520,18 @@ function dutyScheduleHTML() {
             <span>${d.getDate()} ${U.MON3[d.getMonth()]}</span>
           </div>
           <div class="slots">${
-            dayTeams.map(t => `<div class="slot ${mine.team === t ? 'mine' : ''} ${t === 'Zulu' ? 'zulu' : 'alpha'}">
-              <div class="sl-shift">DUTY <span>${U.esc(TEAM_DUTY_LABEL[t])}</span></div>
-              <div class="sl-name">${U.esc(t)} Team</div>
+            dayMembers.map(m => `<div class="slot ${mine.id === m.id ? 'mine' : ''}">
+              <div class="sl-shift">DUTY <span>${U.esc(dutyShortFor(m))}</span></div>
+              <div class="sl-name">${U.esc(m.name)}</div>
               <div class="sl-team">Scheduled rotation</div>
             </div>`).join('') +
             daySlots.map(s => {
               const shift = BP.SHIFTS.find(x => x.key === s.shift) || { label: s.shift, time: '' };
               const isMine = s.memberId === mine.id;
-              return `<div class="slot ${isMine ? 'mine' : ''} ${s.team === 'Zulu' ? 'zulu' : 'alpha'}" ${canEdit ? `data-action="edit-slot" data-id="${U.esc(s.id)}"` : ''}>
+              return `<div class="slot ${isMine ? 'mine' : ''}" ${canEdit ? `data-action="edit-slot" data-id="${U.esc(s.id)}"` : ''}>
                 <div class="sl-shift">${U.esc(s.shift)} <span>${U.esc(s.post || '')}</span></div>
                 <div class="sl-name">${U.esc(s.memberName)}</div>
-                <div class="sl-team">${U.esc(s.team)} · ${U.esc(shift.time || '')}</div>
+                <div class="sl-team">${U.esc(shift.time || '')}</div>
               </div>`;
             }).join('')
           }</div>
@@ -2544,7 +2560,7 @@ function dutyLeaveHTML() {
       return `<div class="lv">
         <div class="lv-top">
           <div>
-            <div class="lv-name">${U.esc(l.memberName)} <span class="badge team-${U.esc(l.team)}">${U.esc(l.team)}</span></div>
+            <div class="lv-name">${U.esc(l.memberName)}</div>
             <div class="small">${U.esc(l.type)} · ${U.esc(U.fmtLong(l.from))}${l.from !== l.to ? ' – ' + U.esc(U.fmtLong(l.to)) : ''}</div>
           </div>
           <span class="badge ${st.cls}">${U.esc(st.label)}</span>
@@ -2563,14 +2579,14 @@ function bindDuty() {}
 
 function slotModal(slot) {
   const members = API.users ? API.users().filter(u => u.role === 'member') : [];
-  const s = slot || { date: U.today(), team: 'Alpha', shift: 'AM', post: 'PTT', memberId: '', memberName: '', note: '' };
+  const s = slot || { date: U.today(), team: 'ALL', shift: 'AM', post: 'PTT', memberId: '', memberName: '', note: '' };
   return `<div class="form-grid form-2">
     <div><label class="lbl">Date</label><input class="input" type="date" id="s-date" value="${U.esc(s.date)}"></div>
     <div><label class="lbl">Shift</label><select class="input" id="s-shift">
       ${BP.SHIFTS.map(x => `<option value="${x.key}" ${s.shift === x.key ? 'selected' : ''}>${x.label} · ${x.time}</option>`).join('')}
     </select></div>
     <div><label class="lbl">Member</label><select class="input" id="s-member">
-      ${members.map(m => `<option value="${U.esc(m.id)}" ${s.memberId === m.id ? 'selected' : ''}>${U.esc(m.name)} — ${U.esc(m.team)}</option>`).join('')}
+      ${members.map(m => `<option value="${U.esc(m.id)}" ${s.memberId === m.id ? 'selected' : ''}>${U.esc(m.name)} — ${U.esc(dutyShortFor(m))}</option>`).join('')}
     </select></div>
     <div><label class="lbl">Post</label><select class="input" id="s-post">
       ${BP.POSTS.map(p => `<option ${s.post === p ? 'selected' : ''}>${p}</option>`).join('')}

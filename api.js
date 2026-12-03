@@ -70,27 +70,48 @@ function seedDemoData() {
   DB.save();
 }
 
-/* Ensure Gado is in Zulu and Montemor is in Alpha across config, local cache, and reports. */
+/* Ensure Gado is in Zulu, Montemor historical reports stay in Alpha, and removed roster accounts (Montemor & Dela Cruz) are purged from active roster. */
+function isRemovedRosterUser(u) {
+  if (!u) return false;
+  const removedIds = new Set((typeof BP !== 'undefined' && BP.REMOVED_USER_IDS) || ['u-montemor', 'u-delacruz']);
+  const removedUn = new Set(((typeof BP !== 'undefined' && BP.REMOVED_USERNAMES) || ['montemor', 'delacruz']).map(s => String(s).toLowerCase()));
+  return removedIds.has(u.id) || removedUn.has(String(u.username || '').toLowerCase());
+}
+
 function applyRosterTeamUpdates(db) {
   const teamByUserId = { 'u-montemor': 'Alpha', 'u-gado': 'Zulu' };
   const teamByUsername = { 'montemor': 'Alpha', 'gado': 'Zulu' };
 
   if (Array.isArray(BP.users)) {
+    for (let i = BP.users.length - 1; i >= 0; i--) {
+      if (isRemovedRosterUser(BP.users[i])) BP.users.splice(i, 1);
+    }
     BP.users.forEach(u => {
       const next = teamByUserId[u.id] || teamByUsername[String(u.username || '').toLowerCase()];
       if (next) u.team = next;
     });
-    const order = ['u-montemor','u-tiang','u-macatubal','u-aliones','u-gado','u-quitain','u-guintangan','u-delacruz','u-bacalla','u-belen','u-heredero'];
+    const order = ['u-tiang','u-macatubal','u-aliones','u-gado','u-quitain','u-guintangan','u-bacalla','u-belen','u-heredero'];
     BP.users.sort((a, b) => {
       const ia = order.indexOf(a.id), ib = order.indexOf(b.id);
       return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
     });
   }
 
-  (db.users || []).forEach(u => {
-    const next = teamByUserId[u.id] || teamByUsername[String(u.username || '').toLowerCase()];
-    if (next) u.team = next;
-  });
+  if (Array.isArray(db.users)) {
+    db.users = db.users.filter(u => !isRemovedRosterUser(u));
+    db.users.forEach(u => {
+      const next = teamByUserId[u.id] || teamByUsername[String(u.username || '').toLowerCase()];
+      if (next) u.team = next;
+    });
+  }
+
+  if (db.settings?.cloudDir?.users && typeof db.settings.cloudDir.users === 'object') {
+    Object.keys(db.settings.cloudDir.users).forEach(k => {
+      if (isRemovedRosterUser(db.settings.cloudDir.users[k]) || k === 'u-montemor' || k === 'u-delacruz') {
+        delete db.settings.cloudDir.users[k];
+      }
+    });
+  }
 
   (db.reports || []).forEach(r => {
     const idUn = String(r.id || '').match(/^R-\d{8}-(.+)$/)?.[1]?.toLowerCase() || '';
@@ -108,10 +129,26 @@ function applyRosterTeamUpdates(db) {
     if (next && r.team !== next) r.team = next;
   });
 
-  (db.schedules || []).forEach(s => {
-    const next = teamByUserId[s.memberId];
-    if (next && s.team !== next) s.team = next;
-  });
+  if (Array.isArray(db.schedules)) {
+    db.schedules = db.schedules.filter(s => {
+      if (!s) return false;
+      if (s.memberId === 'u-delacruz' || String(s.memberName || '').toLowerCase().includes('dela cruz')) return false;
+      if ((s.memberId === 'u-montemor' || String(s.memberName || '').toLowerCase().includes('montemor')) && String(s.date || '') >= '2026-11-28') return false;
+      return true;
+    });
+    db.schedules.forEach(s => {
+      const next = teamByUserId[s.memberId];
+      if (next && s.team !== next) s.team = next;
+    });
+  }
+
+  if (Array.isArray(db.leaves)) {
+    db.leaves = db.leaves.filter(l => {
+      if (!l) return false;
+      if (l.memberId === 'u-delacruz' || String(l.memberName || '').toLowerCase().includes('dela cruz')) return false;
+      return true;
+    });
+  }
 }
 
 /* Recreate former example data only in memory for exact-match migration. */
@@ -219,7 +256,7 @@ function legacyExampleSnapshot(now) {
     id: 'n-demo-1',
     title: 'Peak-season deployment — all hands on 15–20 December',
     body: 'All Task Force members are reminded that the Christmas rush deployment starts 15 December. ' +
-          'Alpha Team takes the AM shift, Zulu Team the PM shift. Report 15 minutes before your shift, ' +
+          'Everyone is on duty on Monday and Tuesday; each member follows the standing 5-day weekly duty schedule. Report 15 minutes before your shift, ' +
           'wear the complete uniform and bring your citation ticket booklet. Post assignments are in the ' +
           'Duty Schedule screen.',
     audience: 'ALL', priority: 'urgent', pinned: true,
@@ -242,8 +279,8 @@ function legacyExampleSnapshot(now) {
       if ((mi + i) % 4 === 0) return;
       db.schedules.push({
         id: 's-demo-' + dateStr2 + '-' + m.username,
-        date: dateStr2, team: m.team, memberId: m.id, memberName: m.name,
-        shift: m.team === 'Alpha' ? 'AM' : 'PM',
+        date: dateStr2, team: 'ALL', memberId: m.id, memberName: m.name,
+        shift: 'AM',
         post: posts[(mi + i) % posts.length],
         note: mi % 5 === 0 ? 'Post assignment may change on the day' : '',
         createdAt: nowIso
@@ -252,7 +289,7 @@ function legacyExampleSnapshot(now) {
   }
 
   db.leaves = [{
-    id: 'lv-demo-1', memberId: 'u-quitain', memberName: 'Bernard Quitain', team: 'Zulu',
+    id: 'lv-demo-1', memberId: 'u-quitain', memberName: 'Bernard Quitain', team: 'ALL',
     type: 'Sick leave', from: U.iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2)),
     to: U.iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3)),
     reason: 'Medical check-up at the Provincial Hospital.',
@@ -676,7 +713,7 @@ const Cloud = {
         );
         const candidates = defaultPinUsers.length
           ? defaultPinUsers.map(u => u.username)
-          : ['quitain', 'delacruz'];
+          : ['quitain', 'guintangan', 'tiang'];
         for (const u of candidates.slice(0, 2)) {
           try {
             const r = await Cloud.request('login', { username: u, pin: '1234' });
@@ -882,6 +919,7 @@ const API = {
     const res = await API.call('listUsers', {});
     const db = DB.load();
     (res.users || []).forEach(u => {
+      if (isRemovedRosterUser(u)) return;
       const ex = db.users.find(x => x.id === u.id || x.username === u.username);
       if (ex) {
         const keepHash = (ex.pinHash && ex.pinHash !== 'cloud') ? ex.pinHash : 'cloud';
@@ -900,7 +938,7 @@ const API = {
     const dir = db.settings.cloudDir || {};
     if (dir.users && typeof dir.users === 'object') {
       Object.values(dir.users).forEach(u => {
-        if (!u || !u.username) return;
+        if (!u || !u.username || isRemovedRosterUser(u)) return;
         const ex = db.users.find(x => (u.id && x.id === u.id) || String(x.username).toLowerCase() === String(u.username).toLowerCase());
         if (ex) {
           Object.assign(ex, u, { pinHash: u.pinHash || ex.pinHash || 'cloud' });
@@ -1004,7 +1042,7 @@ const API = {
       name: String(userObj.name || '').trim(),
       username: cleanUn,
       role: userObj.role || 'member',
-      team: userObj.team || (userObj.role && userObj.role !== 'member' ? 'BOTH' : 'Alpha'),
+      team: userObj.team || (userObj.role && userObj.role !== 'member' ? 'BOTH' : 'ALL'),
       position: String(userObj.position || '').trim() || (BP.ROLES[userObj.role]?.label || 'Para-traffic Enforcer'),
       active: userObj.active !== false,
       mustChange: effectivePin ? (effectivePin === BP.DEFAULT_PIN) : Boolean(ex?.mustChange),

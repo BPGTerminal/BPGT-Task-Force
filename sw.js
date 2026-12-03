@@ -5,24 +5,24 @@
    Google Sheets by the app when a connection returns.
    ========================================================================= */
 
-const VERSION = 'bpgt-v1.2.7';
+const VERSION = 'bpgt-v1.2.9';
 const SHELL = [
   './',
   'index.html',
   'manifest.webmanifest',
-  'app.css',
-  'config.js',
-  'util.js',
-  'api.js',
-  'photos.js',
-  'report.js',
-  'app.js',
-  'bpgt-logo-128.png',
-  'bpgt-logo-256.png',
-  'tf-shield-256.png',
-  'icon-192.png',
-  'icon-512.png',
-  'maskable-192.png',
+  'css/app.css',
+  'js/config.js',
+  'js/util.js',
+  'js/api.js',
+  'js/photos.js',
+  'js/report.js',
+  'js/app.js',
+  'assets/bpgt-logo-128.png',
+  'assets/bpgt-logo-256.png',
+  'assets/tf-shield-256.png',
+  'icons/icon-192.png',
+  'icons/icon-512.png',
+  'icons/maskable-192.png',
   'favicon.png'
 ];
 
@@ -53,27 +53,22 @@ self.addEventListener('fetch', e => {
   // Never cache Apps Script API traffic
   if (url.hostname.endsWith('script.google.com') || url.searchParams.has('callback')) return;
 
-  // Navigations & core code (.js, .css, .html, .webmanifest): network first, fall back to cache when offline
-  if (req.mode === 'navigate' || /\.(js|css|html|webmanifest)$/i.test(url.pathname)) {
+  // Navigations: network first, fall back to the cached shell (offline)
+  if (req.mode === 'navigate') {
     e.respondWith((async () => {
       try {
         const fresh = await fetch(req);
-        if (fresh.ok && url.origin === location.origin) {
-          const cache = await caches.open(VERSION);
-          cache.put(req.mode === 'navigate' ? 'index.html' : req, fresh.clone());
-        }
+        const cache = await caches.open(VERSION);
+        cache.put('index.html', fresh.clone());
         return fresh;
       } catch (err) {
-        if (req.mode === 'navigate') {
-          return (await caches.match('index.html')) || (await caches.match('./')) || Response.error();
-        }
-        return (await caches.match(req)) || (await caches.match(req, { ignoreSearch: true })) || Response.error();
+        return (await caches.match('index.html')) || (await caches.match('./')) || Response.error();
       }
     })());
     return;
   }
 
-  // Static images/icons: cache first, then network
+  // Static assets: cache first, then network
   e.respondWith((async () => {
     const hit = await caches.match(req);
     if (hit) return hit;

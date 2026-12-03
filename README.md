@@ -51,8 +51,8 @@ Once installed, the app uses the **BPGT Task Force Shield** icon on your home sc
 ### Standing Team Duty Schedule
 | Team | Scheduled Duty Days | Assigned Para-traffic Enforcers |
 | :--- | :--- | :--- |
-| **Alpha Team** | **Monday – Thursday** | **Raymund Montemor** · **Angelo Tiang** · **Mike Vincent Macatubal** · **Marlon Aliones** |
-| **Zulu Team** | **Friday – Monday** | **Mark Anthony Gado** · **Bernard Quitain** · **Angelito Guintangan** · **Juan Dela Cruz** |
+| **Alpha Team** | **Monday – Thursday** | **Angelo Tiang** · **Mike Vincent Macatubal** · **Marlon Aliones** |
+| **Zulu Team** | **Friday – Monday** | **Mark Anthony Gado** · **Bernard Quitain** · **Angelito Guintangan** |
 
 ### Official Signatories
 - **Prepared by (Team Leader):** **DANNY BACALLA** — *Team Leader (Alpha & Zulu)*

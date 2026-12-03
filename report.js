@@ -60,15 +60,22 @@ const Monthly = (() => {
     return fallbackTeam || 'Alpha';
   }
 
+  function isUnifiedPeriod(period) {
+    const mk = String(period?.monthKey || '');
+    return !mk || mk >= ((typeof BP !== 'undefined' && BP.UNIFIED_FROM_MONTH) || '2026-12');
+  }
+
   /* ==================================================================
      AGGREGATION
      ================================================================== */
   function aggregate(team, period) {
+    const unified = isUnifiedPeriod(period);
+    const effTeam = unified ? 'ALL' : (team || 'ALL');
     const allInPeriod = API.query({ from: period.from, to: period.to, team: 'ALL' }).map(r => ({
       ...r,
       team: resolveCanonicalTeam(r.memberName, r.memberUsername || r.id, r.team)
     }));
-    const matchingTeam = allInPeriod.filter(r => !team || team === 'ALL' ? true : r.team === team);
+    const matchingTeam = allInPeriod.filter(r => !effTeam || effTeam === 'ALL' ? true : r.team === effTeam);
     const included = matchingTeam.filter(r => !['draft', 'returned'].includes(r.status));
 
     // duty activity log rows
@@ -102,7 +109,7 @@ const Monthly = (() => {
       const seedPhotos = Photos.seedPhotosSync();
       for (const sp of seedPhotos) {
         const spTeam = resolveCanonicalTeam(sp.member || sp.memberName, sp.reportId, sp.team);
-        if (team && team !== 'ALL' && spTeam !== team) continue;
+        if (effTeam && effTeam !== 'ALL' && spTeam !== effTeam) continue;
         if (!sp.date || sp.date < period.from || sp.date > period.to) continue;
         const plateVal = (sp.plate || '').trim();
         const postVal = (sp.post || '').trim();
@@ -156,7 +163,7 @@ const Monthly = (() => {
       return i === -1 ? 999 : i;
     };
     const members = API.users()
-      .filter(u => u.role === 'member' && (team === 'ALL' || u.team === team))
+      .filter(u => u.role === 'member' && (effTeam === 'ALL' || u.team === effTeam))
       .sort((a, b) => rosterOrder(a.id) - rosterOrder(b.id));
 
     const perMember = members.map(m => {
@@ -174,7 +181,7 @@ const Monthly = (() => {
     });
 
     return {
-      team, period,
+      team: effTeam, period, unified,
       included: U.sortBy(included, r => r.date),
       excludedCount: matchingTeam.filter(r => ['draft', 'returned'].includes(r.status)).length,
       rows, totals, narrative, members, perMember,
@@ -192,14 +199,14 @@ const Monthly = (() => {
     return `${d.getDate()} ${U.MON3[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`;
   };
 
-  function photoSection(photos, teamName = '') {
+  function photoSection(photos, teamName = '', showTeamBadge = false) {
     if (!photos || !photos.length) return '';
     const cell = (p, idx) => `<td class="ph">
         <div class="phbox"><img src="${p.thumb || p.full || p.dataUrl}" alt="Photo ${idx + 1}"></div>
         <div class="phcap">
           <div class="phtop">
             <span><b>#${idx + 1} · ${U.esc(dshort(p.date))}</b> · <b>${U.esc(p.post || '—')}</b></span>
-            ${p.team ? `<span class="phteam phteam-${U.esc(String(p.team).toLowerCase())}">${U.esc(String(p.team).toUpperCase())}</span>` : ''}
+            ${(showTeamBadge && p.team) ? `<span class="phteam phteam-${U.esc(String(p.team).toLowerCase())}">${U.esc(String(p.team).toUpperCase())}</span>` : ''}
           </div>
           <div>${p.plate ? `Plate: <b>${U.esc(p.plate)}</b> · ` : ''}<span class="phvio">${U.esc(p.violation || 'Field Documentation')}</span></div>
           ${(p.member || p.memberName) ? `<div class="phmem">Enforcer: ${U.esc(p.member || p.memberName)}</div>` : ''}
@@ -219,7 +226,10 @@ const Monthly = (() => {
 
   function buildHTML(data, logos = {}, photos = []) {
     const o = BP.org;
-    const teamName = data.team === 'ALL' ? 'ALPHA &amp; ZULU' : (String(data.team || '').toUpperCase() + ' TEAM');
+    const unified = isUnifiedPeriod(data.period);
+    const teamName = unified
+      ? 'BPGT TASK FORCE'
+      : (data.team === 'ALL' ? 'ALPHA &amp; ZULU' : (String(data.team || '').toUpperCase() + ' TEAM'));
     const logoSrc = logos.logo || 'bpgt-logo-128.png';
     const shieldSrc = logos.shield || 'tf-shield-256.png';
 
@@ -237,7 +247,7 @@ const Monthly = (() => {
       : `<tr><td colspan="8" class="empty">No apprehension / activity entries were recorded for this period.</td></tr>`;
 
     const narrHTML = data.narrative.length
-      ? data.narrative.map(n => `<div class="nar"><b>${U.esc(dshort(n.date))} — ${U.esc(n.member)}${n.team ? ' (' + U.esc(n.team) + ')' : ''}:</b> ${U.esc(n.text)}</div>`).join('')
+      ? data.narrative.map(n => `<div class="nar"><b>${U.esc(dshort(n.date))} — ${U.esc(n.member)}${(!unified && n.team) ? ' (' + U.esc(n.team) + ')' : ''}:</b> ${U.esc(n.text)}</div>`).join('')
       : `<div class="nar muted">—</div>`;
 
     const cell = key => U.nf(data.totals[key] ?? 0);
@@ -256,16 +266,20 @@ const Monthly = (() => {
         </tr>
       </table>`;
 
-    const sigCell = m => `<td class="sig"><div class="sigline"></div>
+    const sigCell = (m, colPct = 25) => `<td class="sig" style="width:${colPct.toFixed(2)}%"><div class="sigline"></div>
         <div class="signame">${U.esc(m.name.toUpperCase())}</div>
-        <div class="sigrole">${U.esc(m.position || 'Para-traffic Enforcer')}</div></td>`;
+        <div class="sigrole">${U.esc(m.position || 'Para-traffic Enforcer')}${(!unified && m.team && m.team !== 'BOTH') ? ' (' + U.esc(m.team) + ')' : ''}</div></td>`;
 
     const memberRows = [];
     const allMembers = data.members.length ? data.members : [];
-    for (let i = 0; i < allMembers.length; i += 4) {
-      memberRows.push(`<table class="sigs" style="margin-top:${i === 0 ? 0 : 22}px"><tr>${allMembers.slice(i, i + 4).map(sigCell).join('')}</tr></table>`);
-    }
-    const memberSigs = memberRows.join('') || `<table class="sigs"><tr>${sigCell({ name: '—', position: '' })}</tr></table>`;
+    const rowGroups = [];
+    const chunkSize = (allMembers.length === 6) ? 3 : 4;
+    for (let i = 0; i < allMembers.length; i += chunkSize) rowGroups.push(allMembers.slice(i, i + chunkSize));
+    rowGroups.forEach((grp, idx) => {
+      const colPct = grp.length ? (100 / grp.length) : 100;
+      memberRows.push(`<table class="sigs" style="margin-top:${idx === 0 ? 0 : 18}px"><tr>${grp.map(m => sigCell(m, colPct)).join('')}</tr></table>`);
+    });
+    const memberSigs = memberRows.join('') || `<table class="sigs"><tr>${sigCell({ name: '—', position: '' }, 100)}</tr></table>`;
 
     const officialSigs = BP.officials.map(p => `<td class="sig"><div class="sigline"></div>
         <div class="signame">${U.esc(p.name)}</div>
@@ -285,7 +299,7 @@ const Monthly = (() => {
   .head td { vertical-align: middle; }
   .head .l { width: 84px; text-align: left; }
   .head .r { width: 84px; text-align: right; }
-  .head img { width: 76px; height: 76px; object-fit: contain; }
+  .head img { width: 60px; height: 60px; object-fit: contain; }
   .head .mid { text-align: center; line-height: 1.28; }
   .head .mid .r1, .head .mid .r2 { font-size: 9pt; }
   .head .mid .muni { font-family: Arial, Helvetica, sans-serif; font-weight: bold; font-size: 12.5pt; letter-spacing: .2px; }
@@ -303,12 +317,12 @@ const Monthly = (() => {
 
   /* ---------- section titles ---------- */
   .sect { font-family: Arial, Helvetica, sans-serif; font-weight: bold; font-size: 9.5pt; color: #0d2159;
-          border-bottom: 1px solid #0d2159; padding-bottom: 1px; margin: 9px 0 4px; letter-spacing: .4px; }
+          border-bottom: 1px solid #0d2159; padding-bottom: 1px; margin: 6px 0 3px; letter-spacing: .4px; }
 
   /* ---------- duty log ---------- */
   .log th { background: #17356f; color: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 7.4pt;
             border: 1px solid #17356f; padding: 3px 2px; letter-spacing: .2px; }
-  .log td { border: 1px solid #666; padding: 2.6px 3px; font-size: 8pt; height: 15px; }
+  .log td { border: 1px solid #666; padding: 2px 3px; font-size: 8pt; height: 12px; }
   .log tr:nth-child(even) td { background: #f6f8fc; }
   .log .c { text-align: center; }
   .log .nowrap { white-space: nowrap; }
@@ -318,32 +332,32 @@ const Monthly = (() => {
   /* ---------- summary ---------- */
   .sum-block { page-break-inside: avoid; break-inside: avoid; }
   .sum { margin-top: 2px; }
-  .sum td { border: 1px solid #333; padding: 5px 6px; font-size: 8.6pt; }
+  .sum td { border: 1px solid #333; padding: 3px 6px; font-size: 8.6pt; }
   .sum .lbl { background: #dbe3f0; font-weight: bold; width: 20%; }
   .sum .val { width: 13.3%; text-align: right; font-weight: bold; }
 
   /* ---------- narrative ---------- */
-  .narbox { border: 1px solid #333; min-height: 60px; padding: 6px 8px; font-size: 8.6pt; }
+  .narbox { border: 1px solid #333; min-height: 30px; padding: 4px 8px; font-size: 8.6pt; }
   .narbox .nar { margin-bottom: 5px; text-align: justify; }
   .muted { color: #777; }
 
   /* ---------- signatures ---------- */
-  .sigs { margin-top: 16px; page-break-inside: avoid; break-inside: avoid; }
+  .sigs { margin-top: 8px; page-break-inside: avoid; break-inside: avoid; }
   .sigs td.sig { text-align: center; padding: 0 8px; vertical-align: bottom; width: 25%; }
-  .sigline { border-bottom: 1px solid #000; margin: 0 4px 2px; height: 18px; }
+  .sigline { border-bottom: 1px solid #000; margin: 0 4px 2px; height: 12px; }
   .signame { font-family: Arial, Helvetica, sans-serif; font-weight: bold; font-size: 8.4pt; }
   .sigrole { font-size: 8pt; }
   .sigs.official td.sig { width: 33.33%; }
   .pagebreak { page-break-before: always; }
-  .foot { margin-top: 10px; border-top: 1px solid #999; padding-top: 3px; font-size: 7pt; color: #555;
+  .foot { margin-top: 4px; border-top: 1px solid #999; padding-top: 2px; font-size: 7pt; color: #555;
           font-family: Arial, Helvetica, sans-serif; display: flex; justify-content: space-between; }
   .sigblock { page-break-inside: avoid; break-inside: avoid; }
   .phgrid { margin-top: 4px; }
   .phgrid tr.phrow { page-break-inside: avoid; break-inside: avoid; }
   .phgrid td.ph { border: 1px solid #999; padding: 4px; width: 33.33%; vertical-align: top; background: #fff; page-break-inside: avoid; break-inside: avoid; }
   .phgrid td.ph.empty { border: 1px dashed #ccc; background: transparent; }
-  .phbox { width: 100%; height: 118px; background: #0f172a; overflow: hidden; border-radius: 2px; }
-  .phbox img { width: 100%; height: 118px; object-fit: contain; display: block; margin: 0 auto; }
+  .phbox { width: 100%; height: 92px; background: #0f172a; overflow: hidden; border-radius: 2px; }
+  .phbox img { width: 100%; height: 92px; object-fit: contain; display: block; margin: 0 auto; }
   .phcap { font-family: Arial, Helvetica, sans-serif; font-size: 7.4pt; margin-top: 4px; line-height: 1.3; color: #111; }
   .phtop { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 2px; }
   .phteam { display: inline-block; padding: 0.5px 4px; border-radius: 2px; font-size: 6.5pt; font-weight: bold; letter-spacing: .3px; }
@@ -379,10 +393,12 @@ const Monthly = (() => {
       <td class="v">${U.esc(data.period.label)}</td>
     </tr>
     <tr>
-      <td class="k">Team</td>
+      <td class="k">${unified ? 'Task Force' : 'Team'}</td>
       <td class="v chk" colspan="3">
-        <span class="box">${data.team === 'Alpha' || data.team === 'ALL' ? '&#10003;' : ''}</span>Alpha
-        <span class="box">${data.team === 'Zulu' || data.team === 'ALL' ? '&#10003;' : ''}</span>Zulu
+        ${unified
+          ? '<b>BPGT Task Force</b>'
+          : `<span class="box">${data.team === 'Alpha' || data.team === 'ALL' ? '&#10003;' : ''}</span>Alpha
+             <span class="box">${data.team === 'Zulu' || data.team === 'ALL' ? '&#10003;' : ''}</span>Zulu`}
         &nbsp;&nbsp;|&nbsp;&nbsp; Submissions: <b>${data.submissions}</b>
         &nbsp;&nbsp;|&nbsp;&nbsp; Duty days covered: <b>${data.activeDays}</b>
         &nbsp;&nbsp;|&nbsp;&nbsp; Log entries: <b>${data.rows.length}</b>
@@ -409,7 +425,7 @@ const Monthly = (() => {
     <div class="narbox">${narrHTML}</div>
   </div>
 
-  ${photoSection(photos, teamName)}
+  ${photoSection(photos, teamName, !unified)}
 
   <div class="sigblock">
     <div class="sect" style="margin-top:18px">CONFORME / SIGNATORIES</div>

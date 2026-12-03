@@ -5,7 +5,7 @@
 
 const BP = {
   APP_NAME: 'BPGT TF Reports',
-  APP_VERSION: '1.1.0',
+  APP_VERSION: '1.2.9',
 
   /* ---------------------------------------------------------------------
      1. ORGANISATION HEADER  (used on screen + on the printable report)
@@ -43,6 +43,7 @@ const BP = {
   /* ---------------------------------------------------------------------
      4. TEAMS, POSTS, VIOLATIONS
      --------------------------------------------------------------------- */
+  /* Historical team tags (Nov 2026 and earlier). From Dec 2026 the Task Force is unified — see UNIFIED_FROM_MONTH. */
   TEAMS: ['Alpha', 'Zulu'],
 
   POSTS: [
@@ -83,8 +84,35 @@ const BP = {
      --------------------------------------------------------------------- */
   DEFAULT_PIN: '1234',
 
+  /* Former / placeholder accounts removed from active roster:
+     - Raymund Montemor (u-montemor): passed away 28 Nov 2026 (kept in November 2026 historical reports only)
+     - Juan Dela Cruz (u-delacruz): placeholder account removed */
+  REMOVED_USER_IDS: ['u-montemor', 'u-delacruz'],
+  REMOVED_USERNAMES: ['montemor', 'delacruz'],
+
+  /* Unified Task Force (no Alpha/Zulu split) from December 2026 onwards */
+  UNIFIED_FROM_MONTH: '2026-12',
+
+  /* Individual standing weekly duty schedule (0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat):
+     - Everyone is on duty on Mondays (1) and Tuesdays (2)
+     - Danny Bacalla (TL): Mon, Tue, Wed, Sat, Sun
+     - Mike Vincent Macatubal: Mon, Tue, Wed, Thu, Sun
+     - Marlon Aliones & Bernard Quitain: Mon, Tue, Wed, Thu, Fri
+     - Mark Anthony Gado: Mon, Tue, Wed, Fri, Sun
+     - Angelo Tiang: Mon, Tue, Thu, Sat, Sun
+     - Angelito Guintangan: Mon, Tue, Fri, Sat, Sun */
+  DUTY_SCHEDULE: {
+    'bacalla':    { days: [1, 2, 3, 6, 0], short: 'Mon–Wed, Sat–Sun',      full: 'Monday, Tuesday, Wednesday, Saturday & Sunday' },
+    'macatubal':  { days: [1, 2, 3, 4, 0], short: 'Mon–Thu, Sun',          full: 'Monday, Tuesday, Wednesday, Thursday & Sunday' },
+    'aliones':    { days: [1, 2, 3, 4, 5], short: 'Mon–Fri',               full: 'Monday, Tuesday, Wednesday, Thursday & Friday' },
+    'quitain':    { days: [1, 2, 3, 4, 5], short: 'Mon–Fri',               full: 'Monday, Tuesday, Wednesday, Thursday & Friday' },
+    'gado':       { days: [1, 2, 3, 5, 0], short: 'Mon–Wed, Fri, Sun',     full: 'Monday, Tuesday, Wednesday, Friday & Sunday' },
+    'tiang':      { days: [1, 2, 4, 6, 0], short: 'Mon–Tue, Thu, Sat–Sun', full: 'Monday, Tuesday, Thursday, Saturday & Sunday' },
+    'guintangan': { days: [1, 2, 5, 6, 0], short: 'Mon–Tue, Fri–Sun',      full: 'Monday, Tuesday, Friday, Saturday & Sunday' }
+  },
+
+  /* team = historical tag for Nov 2026 reports; from Dec 2026 all members are one unified Task Force (duty is per-person, see DUTY_SCHEDULE). */
   users: [
-    { id: 'u-montemor',    username: 'montemor',    name: 'Raymund Montemor',      role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
     { id: 'u-tiang',       username: 'tiang',       name: 'Angelo Tiang',          role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
     { id: 'u-macatubal',   username: 'macatubal',   name: 'Mike Vincent Macatubal',role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
     { id: 'u-aliones',     username: 'aliones',     name: 'Marlon Aliones',        role: 'member',     team: 'Alpha', position: 'Para-traffic Enforcer' },
@@ -92,7 +120,6 @@ const BP = {
     { id: 'u-gado',        username: 'gado',        name: 'Mark Anthony Gado',     role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
     { id: 'u-quitain',     username: 'quitain',     name: 'Bernard Quitain',       role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
     { id: 'u-guintangan',  username: 'guintangan',  name: 'Angelito Guintangan',   role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
-    { id: 'u-delacruz',    username: 'delacruz',    name: 'Juan Dela Cruz',        role: 'member',     team: 'Zulu',  position: 'Para-traffic Enforcer' },
 
     { id: 'u-bacalla',     username: 'bacalla',     name: 'Danny Bacalla',         role: 'leader',     team: 'BOTH',  position: 'Team Leader' },
     { id: 'u-belen',       username: 'belen',       name: 'Joshiel D Belen',       role: 'supervisor', team: 'BOTH',  position: 'BPGT Supervisor' },
